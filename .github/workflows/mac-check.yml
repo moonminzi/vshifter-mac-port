@@ -51,7 +51,8 @@ jobs:
           "$APP" --snapshot shots/2-loaded.png ../mac-refpack/wav/long_st.wav
           "$APP" --snapshot shots/3-edited.png ../mac-refpack/wav/long_st.wav --demo-edit
           ls -la shots
-          cd "$(dirname "$APP")/../.." && cd .. && ditto -c -k --keepParent "$(basename "$(cd "$(dirname "$APP")/../.." && pwd)")" "$GITHUB_WORKSPACE/mac-port/shots/VocalShifterMac-app.zip"
+          BUNDLE=$(dirname "$(dirname "$(dirname "$APP")")")
+          ditto -c -k --keepParent "$BUNDLE" shots/VocalShifterMac-app.zip
       - uses: actions/upload-artifact@v4
         if: always()
         with:
