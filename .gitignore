@@ -1,0 +1,11 @@
+# 원본 프로그램(vocalshifter_le.exe, vslib.dll, world4vs3.dll 등)은 올리지 않는다
+/*
+!/.gitignore
+!/.gitattributes
+!/.github/
+!/mac-port/
+!/mac-refpack/
+mac-port/build*/
+mac-refpack/**/port_*.bin
+mac-refpack/**/*.port.txt
+.DS_Store

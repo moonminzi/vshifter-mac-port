@@ -1,0 +1,43 @@
+# Apple Silicon(macOS arm64) 실행 환경에서 포팅본을 빌드하고 원본 기준 데이터와 비교한다.
+name: mac-check
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  compare:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: 환경
+        run: uname -m; sw_vers; clang --version; cmake --version
+      - name: 빌드 (vslib·엔진·비교 도구)
+        working-directory: mac-port
+        run: |
+          cmake -B build -DVSM_BUILD_APP=OFF -DVSM_BUILD_COMPARE=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j 4
+      - name: 원본 비교
+        working-directory: mac-port
+        run: sh tools/compare/check_mac.sh build ../mac-refpack 2>&1 | tee ../check.log; exit ${PIPESTATUS[0]}
+        shell: bash
+      - name: 결과 보관
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-check-results
+          path: |
+            check.log
+            mac-refpack/ana/*.port.txt
+            mac-refpack/morph/port_m*.bin
+          retention-days: 14
+
+  app:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: JUCE 앱 빌드
+        working-directory: mac-port
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j 4 --target VocalShifterMac
+          ls -R build/VocalShifterMac_artefacts | head -20
