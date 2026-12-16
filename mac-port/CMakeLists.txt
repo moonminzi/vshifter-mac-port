@@ -89,7 +89,10 @@ if(VSM_BUILD_APP)
 
     target_sources(VocalShifterMac PRIVATE
         app/Main.cpp
-        app/MainComponent.cpp)
+        app/MainComponent.cpp
+        app/PitchEditor.cpp
+        app/Session.cpp
+        app/Theme.cpp)
 
     target_compile_definitions(VocalShifterMac PRIVATE
         JUCE_WEB_BROWSER=0
