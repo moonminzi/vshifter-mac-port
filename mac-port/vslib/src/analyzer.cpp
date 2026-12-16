@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -551,7 +552,10 @@ void AnalyzeItem(Item& it, int analyzeMode, int skip) {
     const int low = h.pitchLow;
     const int width = h.pitchWidth;
     const int nb = width + 12;
-    const int ncpu = (int)std::max(1u, std::thread::hardware_concurrency());
+    // 원본처럼 코어 수에 따라 DIO 구간을 나눈다 (min(8, 코어 수)) → 결과가 기계의 코어 수에 따라 조금 달라진다.
+    // VSLIB_ANALYZE_CPUS로 고정할 수 있다 (원본 비교: 기준 데이터를 만든 PC = 6).
+    int ncpu = (int)std::max(1u, std::thread::hardware_concurrency());
+    if (const char* e = std::getenv("VSLIB_ANALYZE_CPUS")) { const int v = std::atoi(e); if (v > 0) ncpu = v; }
 
     std::vector<double> spec((size_t)nb * 801, 0.0);   // [관찰] (width+12)×0x321
     std::vector<Rec> recs(800);

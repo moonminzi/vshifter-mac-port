@@ -41,20 +41,15 @@ jobs:
           cmake -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j 4 --target VocalShifterMac
           ls -R build/VocalShifterMac_artefacts | head -20
-      - name: 화면 캡처 (창 없이 그려서 PNG)
+      - name: 앱 압축
         working-directory: mac-port
         run: |
-          APP=$(find build/VocalShifterMac_artefacts -name VocalShifterMac -type f -perm -u+x | grep Contents/MacOS | head -1)
-          echo "app: $APP"
-          mkdir -p shots
-          "$APP" --snapshot shots/1-empty.png
-          "$APP" --snapshot shots/2-loaded.png ../mac-refpack/wav/long_st.wav
-          "$APP" --snapshot shots/3-edited.png ../mac-refpack/wav/long_st.wav --demo-edit
-          ls -la shots
-          BUNDLE=$(dirname "$(dirname "$(dirname "$APP")")")
-          ditto -c -k --keepParent "$BUNDLE" shots/VocalShifterMac-app.zip
+          BUNDLE=$(find build/VocalShifterMac_artefacts -name "*.app" -maxdepth 3 -type d | head -1)
+          echo "bundle: $BUNDLE"
+          mkdir -p dist
+          ditto -c -k --keepParent "$BUNDLE" dist/VocalShifterMac-app.zip
+          ls -la dist
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
-          name: mac-app-and-screenshots
-          path: mac-port/shots/
+          name: mac-app
+          path: mac-port/dist/

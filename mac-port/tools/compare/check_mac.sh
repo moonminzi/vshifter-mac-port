@@ -9,6 +9,8 @@
 # (wav/, ana/, builtin/, items/, mix/, morph/). 원본 결과(orig_*.bin)는 고치지 않고,
 # 포팅본 결과(port_*.bin)를 옆에 쓴 뒤 비교한다. 엔진을 쓰는 모핑만 SNR로 본다.
 set -u
+# 원본 분석기는 코어 수만큼 DIO 구간을 나눈다. 기준 데이터는 6코어 PC에서 만들었다.
+export VSLIB_ANALYZE_CPUS="${VSLIB_ANALYZE_CPUS:-6}"
 B=$(cd "${1:?build 폴더}" && pwd)
 K=$(cd "${2:?mac-refpack 폴더}" && pwd)
 pass=0; fail=0
