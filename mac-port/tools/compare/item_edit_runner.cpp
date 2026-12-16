@@ -10,6 +10,9 @@
 #include <vector>
 
 namespace {
+// 편집 입력값. sin은 OS·CRT마다 마지막 비트가 달라서, 실수 입력은 1/4096 격자로 반올림해
+// 어느 기계에서 만들어도 같은 값이 되게 한다 (기준 데이터는 Windows, 비교는 Mac에서도 돌린다).
+inline double q(double x) { return std::floor(x * 4096.0 + 0.5) / 4096.0; }
 void writeBytes(const std::string& path, const void* p, size_t n) {
     FILE* f = std::fopen(path.c_str(), "wb");
     if (!f) return;
@@ -19,11 +22,11 @@ void writeBytes(const std::string& path, const void* p, size_t n) {
 
 // 단계 2의 편집: 무성 구간 일부를 유성으로/반대로, 피치·다이내믹스 변화
 inline short pitchEdit(int k) { return (short)(300 * std::sin(k * 0.013)); }
-inline double dynScale(int k) { return 0.6 + 0.5 * std::fabs(std::sin(k * 0.031)); }
+inline double dynScale(int k) { return q(0.6 + 0.5 * std::fabs(std::sin(k * 0.031))); }
 inline bool flipFix(int k) { return (k % 97) < 5; }
 
 // 단계 8: 어택이 뚜렷한 다이내믹스 (60프레임마다 3프레임 거의 0, 처음·끝 근처 포함)
-inline double attackDyn(int k) { return (k % 60 < 3) ? 0.001 : 0.5 + 0.3 * std::sin(k * 0.05) + ((k % 60) == 3 ? 0.2 : 0.0); }
+inline double attackDyn(int k) { return (k % 60 < 3) ? 0.001 : q(0.5 + 0.3 * std::sin(k * 0.05) + ((k % 60) == 3 ? 0.2 : 0.0)); }
 
 void label(char out[0x40], const char* s) { std::memset(out, 0, 0x40); std::snprintf(out, 0x40, "%s", s); }
 }
