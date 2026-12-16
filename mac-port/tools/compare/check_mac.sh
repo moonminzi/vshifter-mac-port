@@ -45,7 +45,7 @@ echo "== 5. 믹스 모드 0~5 (믹스·peak·레벨 비트 비교)"
 (cd "$K/mix" && "$B/mix_mode_runner" "$K/mix/" > /dev/null) || bad "mix 실행"
 for f in "$K"/mix/orig_c*.bin; do bincmp "$f" "$K/mix/port_${f##*/orig_}"; done
 
-echo "== 6. 모핑 (엔진 경로, SNR 120 dB 이상이면 통과. Windows에서는 266~277 dB)"
+echo "== 6. 모핑 (엔진 경로. Windows에서는 비트 일치, SNR 120 dB 이상이면 통과)"
 (cd "$K/morph" && "$B/morph_runner" "$K/morph/" > /dev/null) || bad "morph 실행"
 for f in "$K"/morph/orig_m*.bin; do
     r=$("$B/bincmp" "$f" "$K/morph/port_${f##*/orig_}" 120); s=$?

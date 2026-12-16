@@ -31,11 +31,15 @@ FetchContent_MakeAvailable(world)
 file(GLOB WORLD_SOURCES ${world_SOURCE_DIR}/src/*.cpp)
 add_library(world_core STATIC ${WORLD_SOURCES})
 target_include_directories(world_core PUBLIC ${world_SOURCE_DIR}/src)
+# 원본은 WORLD를 MSVC CRT와 정적 링크했다 → log·exp·pow·sin·cos를 그 CRT 이식본으로 (vslib/src/world_crt_math.h)
+# 이렇게 하면 Mac에서도 분석기(DIO)가 원본과 비트 일치하고, 엔진 합성까지 원본과 같아진다.
+target_compile_options(world_core PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/vslib/src/world_crt_math.h)
 
 # Ooura FFT 2006/12/28 (fftsg.c, 원본과 같은 변형). cos/sin은 msvc_math로 돌린다.
 # 원본 DLL에 정적 링크된 MSVC CRT 수학 함수(cos/sin/exp/log/pow) 비트 단위 재현
 add_library(vslib_crt_math STATIC vslib/src/msvc_math.cpp)
 target_include_directories(vslib_crt_math PUBLIC vslib/src)
+target_link_libraries(world_core PUBLIC vslib_crt_math)
 add_library(ooura_fft STATIC third_party/ooura/fftsg.c)
 target_link_libraries(ooura_fft PUBLIC vslib_crt_math)
 
