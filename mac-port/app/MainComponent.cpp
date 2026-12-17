@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "EditOps.h"
 
 using namespace ui;
 
@@ -466,6 +467,12 @@ MainComponent::MainComponent(bool withAudio) {
     metroButton.onClick = [this] { s.metronome = metroButton.getToggleState(); pitch.repaint(); };
     addAndMakeVisible(metroButton);
 
+    editButton.setButtonText(T("편집 ▾"));
+    setVariant(editButton, "chip");
+    editButton.setTooltip(T("원본 VocalShifter 편집 메뉴 (피치·포먼트·볼륨·팬·다이내믹스·타이밍·노트…). 선택 구간에 적용, 선택이 없으면 아이템 전체"));
+    editButton.onClick = [this] { showEditMenu(); };
+    addAndMakeVisible(editButton);
+
     saveButton.setButtonText(T("저장"));
     exportButton.setButtonText(T("내보내기"));
     setVariant(saveButton, "chip");
@@ -502,6 +509,7 @@ void MainComponent::refresh() {
     if (auto* it = s.item(s.selected)) synthBox.setSelectedId(it->hdr.synthMode + 1, juce::dontSendNotification);
     synthBox.setVisible(s.item(s.selected) != nullptr);
     paramBox.setVisible(s.item(s.selected) != nullptr);
+    editButton.setVisible(s.item(s.selected) != nullptr);
     paramBox.setSelectedId((int)pitch.getParam() + 1, juce::dontSendNotification);
     tempoSlider.setVisible(s.numItems() > 0);
     metroButton.setVisible(s.numItems() > 0);
@@ -557,7 +565,7 @@ void MainComponent::paint(juce::Graphics& g) {
     g.setFont(font(13.0f));
     juce::String title = s.projectFile.existsAsFile() ? s.projectFile.getFileNameWithoutExtension() : T("제목 없음");
     if (s.dirty) title << T(" · 수정됨");
-    const int titleX = paramBox.isVisible() ? paramBox.getRight() + 14 : sidebarToggle.getRight() + 12;
+    const int titleX = editButton.isVisible() ? editButton.getRight() + 14 : sidebarToggle.getRight() + 12;
     const int titleR = metroButton.isVisible() ? metroButton.getX() - 10 : saveButton.getX() - 10;
     if (titleR - titleX > 40)
         g.drawText(title, juce::Rectangle<int>(titleX, top.getY(), titleR - titleX, kTopH), juce::Justification::centredLeft, true);
@@ -675,6 +683,8 @@ void MainComponent::resized() {
     synthBox.setBounds(top.removeFromLeft(168));
     top.removeFromLeft(6);
     paramBox.setBounds(top.removeFromLeft(140));
+    top.removeFromLeft(6);
+    editButton.setBounds(top.removeFromLeft(72));
     exportButton.setBounds(top.removeFromRight(100));
     top.removeFromRight(8);
     saveButton.setBounds(top.removeFromRight(66));
@@ -823,4 +833,118 @@ void MainComponent::showError(const juce::String& msg) {
     toast = msg;
     toastUntil = juce::Time::getMillisecondCounter() + 5000;
     repaint();
+}
+
+// ---- 원본 편집 메뉴 (EditOps) ---------------------------------------------------------
+void MainComponent::showEditMenu() {
+    if (!s.item(s.selected) || s.busy.isNotEmpty()) return;
+    juce::PopupMenu menu;
+    for (const auto& g : editops::groups()) {
+        juce::PopupMenu sub;
+        for (int id : g.ids) {
+            if (id == 0) { sub.addSeparator(); continue; }
+            if (auto* c = editops::find(id)) sub.addItem(id, c->name);
+        }
+        menu.addSubMenu(g.name, sub);
+    }
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&editButton),
+                       [this](int id) { if (id > 0) runEditCommand(id); });
+}
+
+namespace {
+juce::String fmtDb(double ratio) {
+    return ratio > 0.0 ? juce::String(20.0 * std::log10(ratio), 1) : juce::String("-100.0");
+}
+}
+
+void MainComponent::runEditCommand(int id) {
+    auto* cmd = editops::find(id);
+    if (!cmd || !s.item(s.selected)) return;
+
+    auto makeContext = [this] {
+        editops::Context c;
+        c.proj = &s.project();
+        c.item = s.selected;
+        int a = 0, b = 0;
+        pitch.getSelection(a, b);
+        c.s = a;
+        c.n = juce::jmax(0, b - a);
+        c.playSample = (double)s.position();
+        return c;
+    };
+
+    auto apply = [this, id, makeContext](std::vector<double> values) {
+        auto c = makeContext();
+        juce::String err;
+        s.pushUndo(s.selected);
+        {
+            const juce::ScopedLock sl(s.lock);
+            err = editops::run(id, c, values);
+        }
+        if (err.isNotEmpty()) showError(err);
+        s.markEdited();
+        pitch.refreshView();
+        refresh();
+    };
+
+    if (cmd->title.isEmpty() || cmd->params.empty()) { apply({}); return; }
+
+    // 원본 f0074 매개변수 창
+    auto c0 = makeContext();
+    if (cmd->keyParam && c0.key == 0) cmd->params[0].value = editops::detectKey(c0);
+
+    editDialog = std::make_unique<juce::AlertWindow>(cmd->title, juce::String(), juce::MessageBoxIconType::NoIcon, this);
+    for (size_t i = 0; i < cmd->params.size(); ++i) {
+        const auto& p = cmd->params[i];
+        const juce::String name = "p" + juce::String((int)i);
+        const juce::String label = p.label + (p.unit.isNotEmpty() ? " (" + p.unit + ")" : juce::String());
+        switch (p.type) {
+        case editops::Type::Combo:
+            editDialog->addComboBox(name, p.choices, label);
+            editDialog->getComboBoxComponent(name)->setSelectedItemIndex((int)p.value, juce::dontSendNotification);
+            break;
+        case editops::Type::Item: {
+            juce::StringArray items;
+            for (int k = 0; k < s.numItems(); ++k) items.add(k == s.selected ? juce::String("---") : s.itemName(k));
+            editDialog->addComboBox(name, items, label);
+            editDialog->getComboBoxComponent(name)->setSelectedItemIndex(
+                p.value >= 0 && p.value < s.numItems() ? (int)p.value : s.selected, juce::dontSendNotification);
+            break;
+        }
+        case editops::Type::Ratio:
+            editDialog->addTextEditor(name, fmtDb(p.value), label);
+            break;
+        case editops::Type::Float:
+            editDialog->addTextEditor(name, juce::String(p.value, 2), label);
+            break;
+        case editops::Type::Pitch:
+            editDialog->addTextEditor(name, juce::String((int)p.value), p.label + T(" (cent, 6000 = C4, 6900 = A4)"));
+            break;
+        case editops::Type::Int:
+            editDialog->addTextEditor(name, juce::String((int)p.value), label);
+            break;
+        }
+    }
+    editDialog->addButton(T("확인"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+    editDialog->addButton(T("취소"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    editDialog->enterModalState(true, juce::ModalCallbackFunction::create([this, cmd, apply](int result) {
+        if (result != 1 || !editDialog) { editDialog.reset(); return; }
+        std::vector<double> values;
+        for (size_t i = 0; i < cmd->params.size(); ++i) {
+            const auto& p = cmd->params[i];
+            const juce::String name = "p" + juce::String((int)i);
+            double v = p.value;
+            if (p.type == editops::Type::Combo || p.type == editops::Type::Item) {
+                if (auto* cb = editDialog->getComboBoxComponent(name)) v = cb->getSelectedItemIndex();
+            } else {
+                const auto txt = editDialog->getTextEditorContents(name).trim();
+                if (p.type == editops::Type::Ratio) v = std::pow(10.0, txt.getDoubleValue() / 20.0);
+                else if (p.type == editops::Type::Float) v = txt.getDoubleValue();
+                else v = (double)txt.getIntValue();
+            }
+            values.push_back(v);
+        }
+        editDialog.reset();
+        apply(std::move(values));
+    }), false);
 }

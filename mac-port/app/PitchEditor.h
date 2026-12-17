@@ -28,6 +28,8 @@ public:
     Param getParam() const { return param; }
 
     bool hasSelection() const { return selEnd > selStart; }
+    void getSelection(int& a, int& b) const { selectionRange(a, b); }   // 선택이 없으면 아이템 전체
+    void refreshView() { repaint(); }
     void nudgeSelection(int direction, bool fine);   // ↑↓: 피치는 반음(fine: 10 cent), 그 밖은 step
     void transposeSelection(int cents);
     void resetSelection();     // 지금 편집 대상만 원래대로

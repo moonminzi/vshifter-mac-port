@@ -70,7 +70,8 @@ public:
 
 private:
     // 되돌리기: 아이템의 제어점 전체와 노트 표를 통째로 보관
-    struct Snap { int item = -1; std::vector<vslib::CtrlPnt> ctrl; std::vector<uint8_t> notes; int32_t nNote = 0; };
+    struct Snap { int item = -1; std::vector<vslib::CtrlPnt> ctrl; std::vector<uint8_t> notes; int32_t nNote = 0;
+                  std::vector<vslib::TimeCtrl> time; std::vector<double> rhythm; };
     Snap snapOf(int itemIndex) const;
     void restore(const Snap&);
     juce::String prepareWave(const juce::File& in, juce::File& wavOut, int& fs) const;

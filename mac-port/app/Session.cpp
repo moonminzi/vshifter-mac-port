@@ -389,7 +389,7 @@ void Session::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
 Session::Snap Session::snapOf(int itemIndex) const {
     Snap s;
     s.item = itemIndex;
-    if (auto* it = item(itemIndex)) { s.ctrl = it->ctrl; s.notes = it->notes; s.nNote = it->hdr.nNote; }
+    if (auto* it = item(itemIndex)) { s.ctrl = it->ctrl; s.notes = it->notes; s.nNote = it->hdr.nNote; s.time = it->time; s.rhythm = it->rhythm; }
     return s;
 }
 
@@ -401,6 +401,11 @@ void Session::restore(const Snap& s) {
         it->ctrl = s.ctrl;
         it->notes = s.notes;
         it->hdr.nNote = s.nNote;
+        if (!s.time.empty()) {
+            it->time = s.time;
+            it->hdr.nTimeCtrl = (int32_t)s.time.size();
+            it->rhythm = s.rhythm;
+        }
     }
     selected = s.item;
     markEdited();

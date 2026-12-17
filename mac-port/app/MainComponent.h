@@ -48,6 +48,8 @@ private:
     void updateToolButtons();
     void showTrackPanel(int index, juce::Component& anchor);
     void showVibratoPanel(juce::Component& anchor);
+    void showEditMenu();
+    void runEditCommand(int id);
     juce::Rectangle<int> contentArea() const;
     juce::Rectangle<int> composerArea() const;
     std::vector<juce::Rectangle<int>> suggestionCards() const;
@@ -60,7 +62,7 @@ private:
 
     ui::IconButton sidebarToggle{ui::T("사이드바"), ui::icon::sidebar()};
     juce::ComboBox synthBox, paramBox;
-    juce::TextButton saveButton, exportButton, metroButton;
+    juce::TextButton saveButton, exportButton, metroButton, editButton;
     juce::Slider tempoSlider;
 
     bool sidebarOpen = true;
@@ -69,6 +71,7 @@ private:
     juce::uint32 toastUntil = 0;
     float spin = 0.0f;
     std::unique_ptr<juce::FileChooser> chooser;
+    std::unique_ptr<juce::AlertWindow> editDialog;
 
     static constexpr int kSidebarW = 260, kTopH = 56;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)
