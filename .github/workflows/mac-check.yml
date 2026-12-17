@@ -53,3 +53,27 @@ jobs:
         with:
           name: mac-app
           path: mac-port/dist/
+
+  windows-app:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: JUCE 앱 빌드 (Windows x64)
+        working-directory: mac-port
+        run: |
+          cmake -B build -A x64
+          cmake --build build --config Release --target VocalShifterMac -j 4
+      - name: 앱 압축
+        working-directory: mac-port
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem build/VocalShifterMac_artefacts -Recurse -Filter *.exe | Select-Object -First 1
+          Write-Host "exe: $($exe.FullName)"
+          New-Item -ItemType Directory -Force dist/VocalShifter | Out-Null
+          Copy-Item $exe.FullName "dist/VocalShifter/VocalShifter.exe"
+          Compress-Archive -Path dist/VocalShifter -DestinationPath dist/VocalShifter-windows-x64.zip -Force
+          Get-ChildItem dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-app
+          path: mac-port/dist/VocalShifter-windows-x64.zip

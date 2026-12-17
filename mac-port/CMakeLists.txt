@@ -17,6 +17,11 @@ option(VSM_BUILD_APP "Build the JUCE GUI app" ON)
 if(NOT MSVC)
     add_compile_options(-ffp-contract=off)
 endif()
+# 윈도우(MSVC): 한글 문자열 리터럴은 UTF-8, 런타임은 정적 링크 (VC++ 재배포 패키지 없이 실행)
+if(MSVC)
+    add_compile_options(/utf-8 /bigobj /fp:precise)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 
 include(FetchContent)
 
