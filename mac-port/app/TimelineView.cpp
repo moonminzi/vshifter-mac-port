@@ -406,6 +406,7 @@ void TimelineView::mouseDown(const juce::MouseEvent& e) {
                 else tr.solo = tr.solo ? 0 : 1;
                 s.dirty = true;
             }
+            s.refreshAhead();
             s.sendChangeMessage();
             repaint();
             return;

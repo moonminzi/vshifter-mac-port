@@ -1,7 +1,8 @@
 #pragma once
 // 앱의 문서 상태: vslib 프로젝트, 재생, 파일 입출력, 되돌리기.
-// 프로젝트는 메시지 스레드가 고치고 오디오 스레드가 믹스한다. 둘 다 lock을 잡는다
-// (오디오 스레드는 tryLock: 편집 중인 아주 짧은 순간에는 그 블록을 무음으로 넘긴다).
+// 프로젝트는 메시지 스레드가 고치고 렌더 스레드가 믹스한다. 둘 다 lock을 잡는다.
+// 렌더 스레드는 재생 위치보다 ~0.2 초 앞서 링 버퍼를 채우고, 오디오 스레드는 링에서 꺼내기만 한다
+// (WORLD 합성은 블록 하나가 장치 버퍼 시간(약 10ms)을 넘길 때가 있어, 오디오 스레드에서 바로 돌리면 소리가 깨진다).
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <atomic>
 #include <functional>
@@ -55,7 +56,7 @@ public:
     juce::String pasteItems(int track, double offsetSamples);              // 가장 앞 아이템이 offset 에 오도록
     juce::String pasteTracks();                                            // 맨 끝에 새 트랙으로
     bool hasItemClip() const { return !clip.empty() && !clipIsTracks; }
-    bool hasTrackClip() const { return !clip.empty() && clipIsTracks; }
+    bool hasTrackClip() const { return clipIsTracks && !clipTracks.empty(); }   // 빈 트랙만 복사해도 붙여넣기 된다
     double itemEnd(int itemIndex) const;                                   // 프로젝트 샘플
     int initialTracks = 1;                                                 // 확장 설정: 새 프로젝트의 트랙 수
     int addTrackTarget = -1;                                               // 다음 오디오 추가를 놓을 트랙 (-1: 빈 트랙)
@@ -90,6 +91,7 @@ public:
 
     // 재생
     void attachAudio();
+    void startRenderer();   // 미리 렌더 스레드만 (attachAudio가 부른다; 장치 없는 재생 시험용)
     juce::AudioDeviceManager& devices() { return deviceManager; }
     void play();
     void pause();
@@ -97,8 +99,11 @@ public:
     void seek(juce::int64 samplePos);
     bool isPlaying() const { return playing.load(); }
     // 반복 구간 (원본 192~194). a < b 일 때 재생이 b 에 닿으면 a 로 돌아간다
-    void setLoop(juce::int64 a, juce::int64 b) { loopA = a; loopB = b; sendChangeMessage(); }
-    void clearLoop() { loopA = loopB = 0; sendChangeMessage(); }
+    void setLoop(juce::int64 a, juce::int64 b) { loopA = a; loopB = b; refreshAhead(); sendChangeMessage(); }
+    void clearLoop() { loopA = loopB = 0; refreshAhead(); sendChangeMessage(); }
+    // 앞서 렌더해 둔 소리를 버린다: 편집·설정이 바뀌면 refreshAhead (곧 들리는 ~50ms만 남김), 위치가 바뀌면 restartRender
+    void refreshAhead();
+    void restartRender();
     bool hasLoop() const { return loopB.load() > loopA.load(); }
     juce::int64 loopStart() const { return loopA.load(); }
     juce::int64 loopEnd() const { return loopB.load(); }
@@ -132,12 +137,25 @@ private:
     juce::String insertItem(std::unique_ptr<vslib::Project> tmp, const juce::File& source);
     void updateRatio();
     void reopenEngines();
+    void dropUndoItems(const std::vector<int>& removedSorted);   // 지운 아이템의 기록만 빼고 번호를 당긴다
 
     std::unique_ptr<vslib::Project> proj;
     std::atomic<bool> playing{false};
     std::atomic<juce::int64> playPos{0};
     std::atomic<juce::int64> loopA{0}, loopB{0};
     std::vector<double> mixBuf;
+    // 미리 렌더 링 버퍼 (프레임 단위 절대 번호, ringLock 안에서만 고친다)
+    static constexpr int kRingFrames = 1 << 16, kAheadFrames = 8192, kKeepFrames = 2048, kChunk = 1024;
+    class RenderThread;
+    std::unique_ptr<RenderThread> renderThread;
+    juce::CriticalSection ringLock;
+    std::vector<float> ring;                 // L,R
+    std::vector<juce::int64> ringNext;       // 이 프레임 다음의 재생 위치
+    juce::int64 readIdx = 0, writeIdx = 0, endIdx = -1;
+    juce::int64 renderPos = 0;               // 다음에 렌더할 프로젝트 위치
+    int reqGen = 0, ringGen = -1, softReq = 0, softDone = 0;
+    juce::WaitableEvent renderWake;
+    bool renderStep();                       // 렌더 스레드: 한 덩어리 채우면 true
     double deviceRate = 44100.0;
     juce::AudioDeviceManager deviceManager;
     juce::AudioSourcePlayer player;

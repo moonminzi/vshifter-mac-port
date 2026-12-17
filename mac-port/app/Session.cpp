@@ -29,9 +29,22 @@ Session::Session() {
     mixBuf.reserve(1 << 16);
 }
 
+class Session::RenderThread : public juce::Thread {
+public:
+    explicit RenderThread(Session& s) : juce::Thread("vs-render"), owner(s) {}
+    void run() override {
+        while (!threadShouldExit()) {
+            if (!owner.renderStep()) owner.renderWake.wait(20);
+        }
+    }
+private:
+    Session& owner;
+};
+
 Session::~Session() {
     alive->store(false);
     playing = false;
+    if (renderThread) { renderThread->signalThreadShouldExit(); renderWake.signal(); renderThread->stopThread(2000); }
     deviceManager.removeAudioCallback(&player);
     player.setSource(nullptr);
     juce::Thread::sleep(0);
@@ -301,6 +314,7 @@ void Session::newProject() {
 }
 
 void Session::setSynthMode(int itemIndex, int mode, std::function<void(juce::String)> done) {
+    refreshAhead();
     auto* it = item(itemIndex);
     if (!it) return;
     {
@@ -323,6 +337,7 @@ void Session::setSynthMode(int itemIndex, int mode, std::function<void(juce::Str
 }
 
 void Session::setTrackMute(int itemIndex, bool mute) {
+    refreshAhead();
     if (!item(itemIndex)) return;
     const juce::ScopedLock sl(lock);
     proj->tracks[proj->prjItems[itemIndex].track].mute = mute ? 1 : 0;
@@ -330,6 +345,7 @@ void Session::setTrackMute(int itemIndex, bool mute) {
 }
 
 void Session::setItemOffset(int itemIndex, double seconds) {
+    refreshAhead();
     if (!item(itemIndex)) return;
     {
         const juce::ScopedLock sl(lock);
@@ -340,6 +356,7 @@ void Session::setItemOffset(int itemIndex, double seconds) {
 }
 
 void Session::setTempo(double bpm) {
+    refreshAhead();
     {
         const juce::ScopedLock sl(lock);
         proj->hdr.tempo = juce::jlimit(20.0, 400.0, bpm);
@@ -383,8 +400,7 @@ void Session::removeItem(int itemIndex) {
         proj->items[n - 1].reset();
         proj->hdr.nItem = n - 1;
         dirty = true;
-        undoStack.clear();
-        redoStack.clear();
+        dropUndoItems({ itemIndex });
         if (selected >= proj->hdr.nItem) selected = proj->hdr.nItem - 1;
     }
     sendChangeMessage();
@@ -424,6 +440,7 @@ int Session::addTrack() {
 }
 
 void Session::moveItems(const std::vector<int>& items, double delta, int deltaTrack) {
+    refreshAhead();
     if (items.empty()) return;
     {
         const juce::ScopedLock sl(lock);
@@ -445,6 +462,7 @@ void Session::moveItems(const std::vector<int>& items, double delta, int deltaTr
 }
 
 void Session::placeItem(int i, int track, double offset) {
+    refreshAhead();
     if (!item(i)) return;
     {
         const juce::ScopedLock sl(lock);
@@ -458,6 +476,7 @@ void Session::placeItem(int i, int track, double offset) {
 }
 
 void Session::removeItems(std::vector<int> items) {
+    refreshAhead();
     std::sort(items.begin(), items.end());
     items.erase(std::unique(items.begin(), items.end()), items.end());
     if (items.empty() || busy.isNotEmpty()) return;
@@ -479,8 +498,7 @@ void Session::removeItems(std::vector<int> items) {
         for (int k = w; k < n; ++k) { proj->prjItems[k] = vslib::PrjItem{}; proj->items[k].reset(); }
         proj->hdr.nItem = w;
         dirty = true;
-        undoStack.clear();
-        redoStack.clear();
+        dropUndoItems(items);
         if (selected >= proj->hdr.nItem) selected = proj->hdr.nItem - 1;
     }
     sendChangeMessage();
@@ -488,6 +506,7 @@ void Session::removeItems(std::vector<int> items) {
 }
 
 void Session::removeTracks(std::vector<int> tracks) {
+    refreshAhead();
     std::sort(tracks.begin(), tracks.end());
     tracks.erase(std::unique(tracks.begin(), tracks.end()), tracks.end());
     if (tracks.empty() || busy.isNotEmpty()) return;
@@ -719,6 +738,7 @@ void Session::peakLevelAsync(std::function<void(double, int)> done) {
 }
 
 void Session::replaceItem(int itemIndex, std::unique_ptr<vslib::Item> fresh) {
+    refreshAhead();
     {
         const juce::ScopedLock sl(lock);
         auto& slot = proj->items[itemIndex];
@@ -889,7 +909,17 @@ std::shared_ptr<Session::Spectrum> Session::spectrum(int itemIndex) const {
 }
 
 // ---- 재생 ------------------------------------------------------------------
+void Session::startRenderer() {
+    if (renderThread) return;
+    ring.assign((size_t)kRingFrames * 2, 0.0f);
+    ringNext.assign((size_t)kRingFrames, 0);
+    mixBuf.reserve((size_t)kChunk * 2);
+    renderThread = std::make_unique<RenderThread>(*this);
+    renderThread->startThread(juce::Thread::Priority::high);
+}
+
 void Session::attachAudio() {
+    startRenderer();
     resampler = std::make_unique<juce::ResamplingAudioSource>(this, false, 2);
     player.setSource(resampler.get());
     deviceManager.initialiseWithDefaultDevices(0, 2);
@@ -909,14 +939,29 @@ bool Session::itemRange(juce::int64& a, juce::int64& b) const {
     return b > a;
 }
 
+void Session::restartRender() {
+    { const juce::ScopedLock rl(ringLock); ++reqGen; }
+    renderWake.signal();
+}
+
+void Session::refreshAhead() {
+    { const juce::ScopedLock rl(ringLock); ++softReq; }
+    renderWake.signal();
+}
+
 void Session::play() {
     const int total = totalSamples();
-    if (total <= 0 || !resampler) return;
-    if (playPos.load() >= total) playPos = 0;
-    juce::int64 ia, ib;
-    if (limitToItem.load() && itemRange(ia, ib) && (playPos.load() < ia || playPos.load() >= ib)) playPos = ia;
+    if (total <= 0 || !renderThread) return;
+    {
+        const juce::ScopedLock rl(ringLock);
+        if (playPos.load() >= total) playPos = 0;
+        juce::int64 ia, ib;
+        if (limitToItem.load() && itemRange(ia, ib) && (playPos.load() < ia || playPos.load() >= ib)) playPos = ia;
+        ++reqGen;
+    }
     updateRatio();
     playing = true;
+    renderWake.signal();
     sendChangeMessage();
 }
 
@@ -926,55 +971,128 @@ void Session::pause() {
 }
 
 void Session::seek(juce::int64 samplePos) {
-    playPos = juce::jlimit<juce::int64>(0, juce::jmax(0, totalSamples()), samplePos);
+    {
+        const juce::ScopedLock rl(ringLock);
+        playPos = juce::jlimit<juce::int64>(0, juce::jmax(0, totalSamples()), samplePos);
+        ++reqGen;
+    }
+    renderWake.signal();
     sendChangeMessage();
 }
 
-void Session::prepareToPlay(int samplesPerBlockExpected, double) {
-    mixBuf.reserve((size_t)juce::jmax(1 << 16, samplesPerBlockExpected * 8));
+void Session::prepareToPlay(int, double) {}
+
+// 렌더 스레드: 재생 순서대로 (반복 구간·아이템 한정 포함) 링을 채운다
+bool Session::renderStep() {
+    if (!playing.load()) return false;
+    juce::int64 pos, room;
+    int gen;
+    {
+        const juce::ScopedLock rl(ringLock);
+        if (ringGen != reqGen) {               // 위치가 바뀜: 처음부터
+            ringGen = reqGen;
+            readIdx = writeIdx = 0;
+            endIdx = -1;
+            renderPos = playPos.load();
+            softDone = softReq;
+        } else if (softDone != softReq) {      // 편집: 곧 나올 부분만 남기고 다시 렌더
+            softDone = softReq;
+            if (endIdx < 0 && writeIdx > readIdx + kKeepFrames) {
+                writeIdx = readIdx + kKeepFrames;
+                renderPos = ringNext[(size_t)((writeIdx - 1) % kRingFrames)];
+            }
+        }
+        if (endIdx >= 0) return false;
+        room = juce::jmin<juce::int64>(kAheadFrames - (writeIdx - readIdx), kRingFrames - (writeIdx - readIdx));
+        if (room <= 0) return false;
+        pos = renderPos;
+        gen = ringGen;
+    }
+    juce::int64 next = pos;
+    int n = 0;
+    bool ended = false;
+    {
+        const juce::ScopedLock sl(lock);
+        const int total = totalSamples();
+        juce::int64 stop = total;
+        const juce::int64 la = loopA.load(), lb = loopB.load();
+        if (lb > la && pos < lb) stop = juce::jmin<juce::int64>(stop, lb);
+        juce::int64 ia, ib;
+        if (pos >= total) ended = true;
+        else if (limitToItem.load() && itemRange(ia, ib)) {
+            stop = juce::jmin<juce::int64>(stop, ib);
+            if (pos >= ib && !(lb > la)) ended = true;
+        }
+        if (!ended) {
+            n = (int)juce::jmin<juce::int64>(juce::jmin<juce::int64>(kChunk, room), stop - pos);
+            if (n <= 0) {
+                if (lb > la) { next = la; n = 0; }
+                else ended = true;
+            } else {
+                mixBuf.assign((size_t)n * 2, 0.0);
+                if (soloEdit.load() && item(selected)) {
+                    vslib::MixMode mm;
+                    mm.mode = 4;
+                    mm.item = selected;
+                    vslib::GetMixData(*proj, mixBuf.data(), (int)pos, n, mm);
+                } else {
+                    vslib::GetMixData(*proj, mixBuf.data(), (int)pos, n);
+                }
+                if (metronome) vslib::AddMetronome(*proj, mixBuf.data(), (int)pos, n, metronomeType, metronomeVolume);
+                next = (lb > la && pos + n >= lb) ? la : pos + n;
+            }
+        }
+    }
+    const juce::ScopedLock rl(ringLock);
+    if (gen != ringGen || reqGen != ringGen || pos != renderPos) return true;   // 그사이 위치·편집이 바뀜: 버리고 다시
+    if (softDone != softReq) return true;
+    if (ended) { endIdx = writeIdx; return false; }
+    for (int s = 0; s < n; ++s) {
+        const size_t k = (size_t)((writeIdx + s) % kRingFrames);
+        ring[2 * k] = (float)juce::jlimit(-1.0, 1.0, mixBuf[(size_t)s * 2]);
+        ring[2 * k + 1] = (float)juce::jlimit(-1.0, 1.0, mixBuf[(size_t)s * 2 + 1]);
+        ringNext[k] = s + 1 < n ? pos + s + 1 : next;
+    }
+    writeIdx += n;
+    renderPos = next;
+    return true;
 }
 
 void Session::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
     info.clearActiveBufferRegion();
     if (!playing.load()) return;
-    const juce::ScopedTryLock sl(lock);
-    if (!sl.isLocked()) return;
-    const juce::int64 pos = playPos.load();
-    const int total = totalSamples();
-    if (pos >= total) { playing = false; return; }
-    juce::int64 stop = total;
-    const juce::int64 la = loopA.load(), lb = loopB.load();
-    if (lb > la && pos < lb) stop = juce::jmin<juce::int64>(stop, lb);
-    juce::int64 ia, ib;
-    if (limitToItem.load() && itemRange(ia, ib)) {
-        stop = juce::jmin<juce::int64>(stop, ib);
-        if (pos >= ib && !(lb > la)) { playing = false; return; }
-    }
-    const int n = (int)juce::jmin<juce::int64>(info.numSamples, stop - pos);
-    if (n <= 0) {
-        if (lb > la) playPos = la;
-        else playing = false;
-        return;
-    }
-    mixBuf.assign((size_t)n * 2, 0.0);
-    if (soloEdit.load() && item(selected)) {
-        vslib::MixMode mm;
-        mm.mode = 4;
-        mm.item = selected;
-        vslib::GetMixData(*proj, mixBuf.data(), (int)pos, n, mm);
-    } else {
-        vslib::GetMixData(*proj, mixBuf.data(), (int)pos, n);
-    }
-    if (metronome) vslib::AddMetronome(*proj, mixBuf.data(), (int)pos, n, metronomeType, metronomeVolume);
+    const juce::ScopedTryLock rl(ringLock);
+    if (!rl.isLocked()) return;
+    if (ringGen != reqGen) { renderWake.signal(); return; }   // 새 위치에서 채우는 중
+    const int n = (int)juce::jmin<juce::int64>(info.numSamples, writeIdx - readIdx);
     auto* buf = info.buffer;
     for (int ch = 0; ch < juce::jmin(2, buf->getNumChannels()); ++ch) {
         float* d = buf->getWritePointer(ch, info.startSample);
-        for (int s = 0; s < n; ++s) d[s] = (float)juce::jlimit(-1.0, 1.0, mixBuf[(size_t)s * 2 + ch]);
+        for (int s = 0; s < n; ++s) d[s] = ring[2 * (size_t)((readIdx + s) % kRingFrames) + ch];
     }
-    playPos = (lb > la && pos + n >= lb) ? la : pos + n;
+    if (n > 0) {
+        playPos = ringNext[(size_t)((readIdx + n - 1) % kRingFrames)];
+        readIdx += n;
+    }
+    if (endIdx >= 0 && readIdx >= endIdx) playing = false;
+    renderWake.signal();
 }
 
 // ---- 되돌리기 ----------------------------------------------------------------
+void Session::dropUndoItems(const std::vector<int>& removed) {
+    auto remap = [&removed](std::vector<Snap>& st) {
+        std::vector<Snap> keep;
+        for (auto& sn : st) {
+            if (std::binary_search(removed.begin(), removed.end(), sn.item)) continue;
+            sn.item -= (int)(std::lower_bound(removed.begin(), removed.end(), sn.item) - removed.begin());
+            keep.push_back(std::move(sn));
+        }
+        st = std::move(keep);
+    };
+    remap(undoStack);
+    remap(redoStack);
+}
+
 Session::Snap Session::snapOf(int itemIndex) const {
     Snap s;
     s.item = itemIndex;
@@ -1043,5 +1161,6 @@ bool Session::redo() {
 
 void Session::markEdited() {
     dirty = true;
+    refreshAhead();
     sendChangeMessage();
 }

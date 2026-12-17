@@ -41,6 +41,11 @@ jobs:
           cmake -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j 4 --target VocalShifterMac
           ls -R build/VocalShifterMac_artefacts | head -20
+      - name: 재생 경로 시험 (실시간 속도, 끊김·차이 확인)
+        working-directory: mac-port
+        run: |
+          BIN=$(find build/VocalShifterMac_artefacts -path "*Contents/MacOS/*" -type f | head -1)
+          for m in 1 3; do "$BIN" --playtest ../mac-refpack/wav/harvest_long40.wav $m 512; done
       - name: 앱 압축
         working-directory: mac-port
         run: |

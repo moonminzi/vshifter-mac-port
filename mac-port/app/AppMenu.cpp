@@ -354,9 +354,9 @@ void MainComponent::runAppCommand(int id) {
     case kSidebar: sidebarOpen = !sidebarOpen; resized(); repaint(); break;
     case kPlay: s.togglePlay(); break;
     case kRewind: s.seek(0); break;
-    case kSolo: s.soloEdit = !s.soloEdit.load(); break;
-    case kLimitItem: s.limitToItem = !s.limitToItem.load(); break;
-    case kMetronome: s.metronome = !s.metronome; refresh(); pitch.repaint(); break;
+    case kSolo: s.soloEdit = !s.soloEdit.load(); s.refreshAhead(); break;
+    case kLimitItem: s.limitToItem = !s.limitToItem.load(); s.refreshAhead(); break;
+    case kMetronome: s.metronome = !s.metronome; s.refreshAhead(); refresh(); pitch.repaint(); break;
     case kProjectSettings: showProjectSettings(); break;
     case kPeak: checkPeakLevel(); break;
     case kTrackSettings: showTrackSettings(); break;

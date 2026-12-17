@@ -165,6 +165,7 @@ private:
             fn(*t);
             owner.s.dirty = true;
         }
+        owner.s.refreshAhead();
         owner.refresh();
     }
     MainComponent& owner;
@@ -464,7 +465,7 @@ MainComponent::MainComponent(bool withAudio) {
     setVariant(metroButton, "chip");
     metroButton.setClickingTogglesState(true);
     metroButton.setTooltip(T("재생할 때 박자 소리 + 편집 화면에 박자선 (내보내기에는 안 들어감)"));
-    metroButton.onClick = [this] { s.metronome = metroButton.getToggleState(); pitch.repaint(); };
+    metroButton.onClick = [this] { s.metronome = metroButton.getToggleState(); s.refreshAhead(); pitch.repaint(); };
     addAndMakeVisible(metroButton);
 
     editButton.setButtonText(T("편집 ▾"));
