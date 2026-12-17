@@ -160,7 +160,7 @@ juce::PopupMenu MainComponent::getMenuForIndex(int index, const juce::String&) {
             juce::PopupMenu sub;
             for (int id : g.ids) {
                 if (id == 0) { sub.addSeparator(); continue; }
-                if (auto* c = editops::find(id)) sub.addItem(id, c->name, has && idle);
+                if (auto* c = editops::find(id)) sub.addItem(item(id, c->name, has && idle, false, id == 195 ? cmdKey("C") : id == 196 ? cmdKey("V") : juce::String()));
             }
             m.addSubMenu(g.name, sub, has);
         }
@@ -252,7 +252,7 @@ juce::PopupMenu MainComponent::getMenuForIndex(int index, const juce::String&) {
             juce::PopupMenu sub;
             for (int id : g.ids) {
                 if (id == 0) { sub.addSeparator(); continue; }
-                if (auto* c = editops::find(id)) sub.addItem(id, c->name, has && idle);
+                if (auto* c = editops::find(id)) sub.addItem(item(id, c->name, has && idle, false, id == 195 ? cmdKey("C") : id == 196 ? cmdKey("V") : juce::String()));
             }
             m.addSubMenu(g.name, sub, has);
         }

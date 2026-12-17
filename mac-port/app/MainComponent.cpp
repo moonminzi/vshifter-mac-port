@@ -776,6 +776,12 @@ bool MainComponent::keyPressed(const juce::KeyPress& k) {
         if (c == '[') { runAppCommand(10102); return true; }
         if (c == ']') { runAppCommand(10101); return true; }
         if (c == ',') { showPreferences(); return true; }
+        // 편집 화면 복사·붙여넣기 (원본 195/196, Ctrl+C/V). 타임라인에 포커스가 있으면 타임라인이 먼저 아이템 복사로 받는다
+        if ((c == 'C' || c == 'c' || c == 'V' || c == 'v') && pitch.isVisible() && s.item(s.selected)) {
+            if (!pitch.hasSelection()) { showError(T("먼저 편집 화면에서 구간을 선택하세요 (선택 도구로 끌기)")); return true; }
+            runEditCommand(c == 'C' || c == 'c' ? 195 : 196);
+            return true;
+        }
     }
     if (pitch.isVisible() && !mods.isCommandDown()) {
         const auto ch = k.getTextCharacter();
