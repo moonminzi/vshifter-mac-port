@@ -1,7 +1,7 @@
 #pragma once
 // 앱의 문서 상태: vslib 프로젝트, 재생, 파일 입출력, 되돌리기.
 // 프로젝트는 메시지 스레드가 고치고 렌더 스레드가 믹스한다. 둘 다 lock을 잡는다.
-// 렌더 스레드는 재생 위치보다 ~0.2 초 앞서 링 버퍼를 채우고, 오디오 스레드는 링에서 꺼내기만 한다
+// 렌더 스레드는 재생 위치보다 ~0.5 초 앞서 링 버퍼를 채우고, 오디오 스레드는 링에서 꺼내기만 한다
 // (WORLD 합성은 블록 하나가 장치 버퍼 시간(약 10ms)을 넘길 때가 있어, 오디오 스레드에서 바로 돌리면 소리가 깨진다).
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <atomic>
@@ -101,7 +101,7 @@ public:
     // 반복 구간 (원본 192~194). a < b 일 때 재생이 b 에 닿으면 a 로 돌아간다
     void setLoop(juce::int64 a, juce::int64 b) { loopA = a; loopB = b; refreshAhead(); sendChangeMessage(); }
     void clearLoop() { loopA = loopB = 0; refreshAhead(); sendChangeMessage(); }
-    // 앞서 렌더해 둔 소리를 버린다: 편집·설정이 바뀌면 refreshAhead (곧 들리는 ~50ms만 남김), 위치가 바뀌면 restartRender
+    // 앞서 렌더해 둔 소리를 버린다: 편집·설정이 바뀌면 refreshAhead (곧 들리는 ~90ms만 남김), 위치가 바뀌면 restartRender
     void refreshAhead();
     void restartRender();
     bool hasLoop() const { return loopB.load() > loopA.load(); }
@@ -145,7 +145,7 @@ private:
     std::atomic<juce::int64> loopA{0}, loopB{0};
     std::vector<double> mixBuf;
     // 미리 렌더 링 버퍼 (프레임 단위 절대 번호, ringLock 안에서만 고친다)
-    static constexpr int kRingFrames = 1 << 16, kAheadFrames = 8192, kKeepFrames = 2048, kChunk = 1024;
+    static constexpr int kRingFrames = 1 << 16, kAheadFrames = 24576, kKeepFrames = 4096, kChunk = 1024;
     class RenderThread;
     std::unique_ptr<RenderThread> renderThread;
     juce::CriticalSection ringLock;
