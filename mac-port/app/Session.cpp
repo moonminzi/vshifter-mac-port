@@ -1061,8 +1061,7 @@ bool Session::renderStep() {
 void Session::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
     info.clearActiveBufferRegion();
     if (!playing.load()) return;
-    const juce::ScopedTryLock rl(ringLock);
-    if (!rl.isLocked()) return;
+    const juce::ScopedLock rl(ringLock);   // 링 잠금은 몇 마이크로초만 잡히므로 기다린다 (tryLock은 그 블록을 무음으로 만든다)
     if (ringGen != reqGen) { renderWake.signal(); return; }   // 새 위치에서 채우는 중
     const int n = (int)juce::jmin<juce::int64>(info.numSamples, writeIdx - readIdx);
     auto* buf = info.buffer;
