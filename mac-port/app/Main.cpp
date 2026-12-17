@@ -57,7 +57,7 @@ public:
         juce::AudioBuffer<float> buf(2, blk);
         std::vector<float> got;
         got.reserve((size_t)total * 2 + 4096);
-        int underrunBlocks = 0, blocks = 0;
+        int underrunBlocks = 0, blocks = 0, startBlocks = 0;
         juce::int64 underrunFrames = 0;
         s.play();
         const double t0 = juce::Time::getMillisecondCounterHiRes();
@@ -67,7 +67,8 @@ public:
             s.getNextAudioBlock(info);
             const juce::int64 adv = s.position() - before;
             const int n = (int)juce::jlimit<juce::int64>(0, blk, adv);
-            if (n < blk && s.position() < total) { ++underrunBlocks; underrunFrames += blk - n; }
+            if (got.empty() && n == 0) { ++startBlocks; }            // 재생 직후 첫 덩어리를 기다리는 동안 (시작 지연)
+            else if (n < blk && s.position() < total) { ++underrunBlocks; underrunFrames += blk - n; }
             for (int k = 0; k < n; ++k) { got.push_back(buf.getSample(0, k)); got.push_back(buf.getSample(1, k)); }
             ++blocks;
             const double due = t0 + blocks * 1000.0 * blk / fs;   // 실시간 속도
@@ -79,8 +80,8 @@ public:
         double maxDiff = 0;
         const size_t m = juce::jmin(got.size(), ref.size());
         for (size_t k = 0; k < m; ++k) maxDiff = juce::jmax(maxDiff, std::abs((double)got[k] - (double)(float)juce::jlimit(-1.0, 1.0, ref[k])));
-        std::printf("playtest mode=%d blk=%d frames=%d/%d underrunBlocks=%d underrunFrames=%lld maxDiff=%.3g\n",
-                    mode, blk, (int)(got.size() / 2), total, underrunBlocks, (long long)underrunFrames, maxDiff);
+        std::printf("playtest mode=%d blk=%d startDelayBlocks=%d frames=%d/%d underrunBlocks=%d underrunFrames=%lld maxDiff=%.3g\n",
+                    mode, blk, startBlocks, (int)(got.size() / 2), total, underrunBlocks, (long long)underrunFrames, maxDiff);
         return underrunBlocks == 0 && got.size() == ref.size() && maxDiff == 0 ? 0 : 1;
     }
 
