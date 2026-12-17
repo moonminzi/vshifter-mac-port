@@ -176,6 +176,19 @@ LookAndFeel::LookAndFeel() : juce::LookAndFeel_V4(juce::LookAndFeel_V4::getDarkC
     setColour(juce::TooltipWindow::outlineColourId, col::border);
     setColour(juce::ScrollBar::thumbColourId, col::hover);
     setColour(juce::ListBox::backgroundColourId, col::raised);
+    setColour(juce::Slider::thumbColourId, col::text);
+    setColour(juce::Slider::trackColourId, col::accent);
+    setColour(juce::Slider::backgroundColourId, col::hover);
+    setColour(juce::Slider::textBoxTextColourId, col::text);
+    setColour(juce::Slider::textBoxBackgroundColourId, col::raised);
+    setColour(juce::Slider::textBoxOutlineColourId, col::border);
+    setColour(juce::ToggleButton::textColourId, col::text);
+    setColour(juce::ToggleButton::tickColourId, col::accent);
+    setColour(juce::ToggleButton::tickDisabledColourId, col::muted);
+    setColour(juce::CaretComponent::caretColourId, col::accent);
+    setColour(juce::TextEditor::backgroundColourId, col::raised);
+    setColour(juce::TextEditor::textColourId, col::text);
+    setColour(juce::TextEditor::outlineColourId, col::border);
 }
 
 void LookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& b, const juce::Colour&, bool hi, bool down) {

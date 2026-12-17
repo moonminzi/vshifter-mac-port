@@ -1,5 +1,6 @@
 #include "Session.h"
 #include "Theme.h"
+#include "world4vs.h"
 
 using ui::T;
 
@@ -119,8 +120,17 @@ juce::String Session::insertItem(std::unique_ptr<vslib::Project> tmp, const juce
                juce::String(proj->hdr.sampFreq) + " Hz)";
     const int idx = proj->hdr.nItem;
     if (idx >= vslib::kMaxItems) return T("아이템을 더 넣을 수 없습니다");
-    const int track = juce::jmin(idx, vslib::kMaxTracks - 1);
+    int track = 0;   // 아무 아이템도 쓰지 않는 첫 트랙
+    for (bool used = true; used && track < vslib::kMaxTracks;) {
+        used = false;
+        for (int k = 0; k < proj->hdr.nItem; ++k) if (proj->items[k] && proj->prjItems[k].track == track) { used = true; ++track; break; }
+    }
+    if (track >= vslib::kMaxTracks) return T("트랙을 더 만들 수 없습니다");
     while (proj->hdr.nTrack <= track) vslib::AddTrack(*proj);
+    proj->tracks[track].mute = 0;
+    proj->tracks[track].solo = 0;
+    proj->tracks[track].volume = 1.0;
+    proj->tracks[track].pan = 0.0;
     vslib::PrjItem pi = tmp->prjItems[0];
     pi.track = track;
     pi.offset = 0.0;
@@ -258,6 +268,67 @@ void Session::setTrackMute(int itemIndex, bool mute) {
     sendChangeMessage();
 }
 
+void Session::setItemOffset(int itemIndex, double seconds) {
+    if (!item(itemIndex)) return;
+    {
+        const juce::ScopedLock sl(lock);
+        proj->prjItems[itemIndex].offset = juce::jmax(0.0, std::round(seconds * sampleRate()));
+        dirty = true;
+    }
+    sendChangeMessage();
+}
+
+void Session::setTempo(double bpm) {
+    {
+        const juce::ScopedLock sl(lock);
+        proj->hdr.tempo = juce::jlimit(20.0, 400.0, bpm);
+        dirty = true;
+    }
+    sendChangeMessage();
+}
+
+// 엔진 핸들은 아이템 번호에 묶여 있으므로, 번호가 바뀌면 닫았다가 다시 연다 (분석 캐시가 있어 빠르다)
+void Session::reopenEngines() {
+    bool need = false;
+    for (int i = 0; i < proj->hdr.nItem; ++i)
+        if (auto* it = proj->items[i].get(); it && !isBuiltin(it->hdr.synthMode)) need = true;
+    if (!need) return;
+    busy = T("WORLD 다시 준비 중");
+    sendChangeMessage();
+    auto alive_ = alive;
+    juce::Thread::launch([this, alive_] {
+        {
+            const juce::ScopedLock sl(lock);
+            vslib::UpdateItemTable(*proj);
+        }
+        postBack(alive_, [this] { busy.clear(); sendChangeMessage(); });
+    });
+}
+
+void Session::removeItem(int itemIndex) {
+    if (!item(itemIndex) || busy.isNotEmpty()) return;
+    pause();
+    {
+        const juce::ScopedLock sl(lock);
+        const int n = proj->hdr.nItem;
+        for (int k = itemIndex; k < n; ++k)   // 번호가 바뀌는 아이템의 엔진은 닫는다
+            if (auto* it = proj->items[k].get(); it && it->engine) { W4VS_CloseWaveFile(it->engine); it->engine = nullptr; }
+        for (int k = itemIndex; k + 1 < n; ++k) {
+            proj->prjItems[k] = proj->prjItems[k + 1];
+            proj->items[k] = std::move(proj->items[k + 1]);
+        }
+        proj->prjItems[n - 1] = vslib::PrjItem{};
+        proj->items[n - 1].reset();
+        proj->hdr.nItem = n - 1;
+        dirty = true;
+        undoStack.clear();
+        redoStack.clear();
+        if (selected >= proj->hdr.nItem) selected = proj->hdr.nItem - 1;
+    }
+    sendChangeMessage();
+    reopenEngines();
+}
+
 // ---- 재생 ------------------------------------------------------------------
 void Session::attachAudio() {
     resampler = std::make_unique<juce::ResamplingAudioSource>(this, false, 2);
@@ -305,6 +376,7 @@ void Session::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
     const int n = (int)juce::jmin<juce::int64>(info.numSamples, total - pos);
     mixBuf.assign((size_t)n * 2, 0.0);
     vslib::GetMixData(*proj, mixBuf.data(), (int)pos, n);
+    if (metronome) vslib::AddMetronome(*proj, mixBuf.data(), (int)pos, n, 0, 0.3);
     auto* buf = info.buffer;
     for (int ch = 0; ch < juce::jmin(2, buf->getNumChannels()); ++ch) {
         float* d = buf->getWritePointer(ch, info.startSample);
@@ -315,27 +387,34 @@ void Session::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
 
 // ---- 되돌리기 ----------------------------------------------------------------
 Session::Snap Session::snapOf(int itemIndex) const {
-    Snap s{itemIndex, {}, {}};
-    if (auto* it = item(itemIndex)) {
-        s.pit.reserve(it->ctrl.size());
-        s.fix.reserve(it->ctrl.size());
-        for (const auto& c : it->ctrl) { s.pit.push_back(c.pitEdit); s.fix.push_back(c.fixEdit); }
-    }
+    Snap s;
+    s.item = itemIndex;
+    if (auto* it = item(itemIndex)) { s.ctrl = it->ctrl; s.notes = it->notes; s.nNote = it->hdr.nNote; }
     return s;
 }
 
 void Session::restore(const Snap& s) {
     auto* it = item(s.item);
-    if (!it || it->ctrl.size() != s.pit.size()) return;
-    const juce::ScopedLock sl(lock);
-    for (size_t k = 0; k < it->ctrl.size(); ++k) { it->ctrl[k].pitEdit = s.pit[k]; it->ctrl[k].fixEdit = s.fix[k]; }
+    if (!it || it->ctrl.size() != s.ctrl.size()) return;
+    {
+        const juce::ScopedLock sl(lock);
+        it->ctrl = s.ctrl;
+        it->notes = s.notes;
+        it->hdr.nNote = s.nNote;
+    }
     selected = s.item;
     markEdited();
 }
 
 void Session::pushUndo(int itemIndex) {
     undoStack.push_back(snapOf(itemIndex));
-    if (undoStack.size() > 100) undoStack.erase(undoStack.begin());
+    // 메모리 한도 약 300 MB (긴 음원은 단계 수가 줄어든다), 최대 100단계
+    size_t bytes = 0;
+    for (const auto& u : undoStack) bytes += u.ctrl.size() * sizeof(vslib::CtrlPnt);
+    while (undoStack.size() > 1 && (undoStack.size() > 100 || bytes > ((size_t)300 << 20))) {
+        bytes -= undoStack.front().ctrl.size() * sizeof(vslib::CtrlPnt);
+        undoStack.erase(undoStack.begin());
+    }
     redoStack.clear();
 }
 

@@ -30,6 +30,8 @@ public:
             muteButton.setIcon(muteButton.getToggleState() ? icon::mute() : icon::speaker());
         };
         addAndMakeVisible(muteButton);
+        moreButton.onClick = [this] { owner.showTrackPanel(index, moreButton); };
+        addAndMakeVisible(moreButton);
         sync();
     }
     void sync() {
@@ -49,7 +51,7 @@ public:
         auto a = r.reduced(10, 0);
         strokeIcon(g, icon::music(), a.removeFromLeft(18).withSizeKeepingCentre(16, 16), sel ? col::text : col::muted);
         a.removeFromLeft(8);
-        a.removeFromRight(30);
+        a.removeFromRight(62);
         auto* it = owner.s.item(index);
         const bool muted = muteButton.getToggleState();
         g.setColour(muted ? col::faint : (sel ? col::text : col::text.withAlpha(0.85f)));
@@ -59,23 +61,166 @@ public:
             g.setColour(col::faint);
             g.setFont(font(11.5f));
             const double sec = (double)it->editSample() / it->hdr.sampFreq;
-            g.drawText(timeText(sec).dropLastCharacters(3) + T(" · ") + juce::String(it->hdr.sampFreq / 1000.0, 1) + " kHz",
-                       a, juce::Justification::topLeft, true);
+            juce::String sub = timeText(sec).dropLastCharacters(3) + T(" · ") + juce::String(it->hdr.sampFreq / 1000.0, 1) + " kHz";
+            const auto& p = owner.s.project();
+            if (p.tracks[p.prjItems[index].track].solo) sub = T("솔로 · ") + sub;
+            if (p.prjItems[index].offset > 0) sub << T(" · +") << juce::String(p.prjItems[index].offset / p.hdr.sampFreq, 1) << "s";
+            g.drawText(sub, a, juce::Justification::topLeft, true);
         }
     }
-    void resized() override { muteButton.setBounds(getLocalBounds().removeFromRight(36).reduced(4, 10)); }
+    void resized() override {
+        auto r = getLocalBounds();
+        muteButton.setBounds(r.removeFromRight(32).reduced(2, 10));
+        moreButton.setBounds(r.removeFromRight(30).reduced(2, 10));
+    }
     void mouseEnter(const juce::MouseEvent&) override { repaint(); }
     void mouseExit(const juce::MouseEvent&) override { repaint(); }
     void mouseUp(const juce::MouseEvent& e) override {
         if (e.mouseWasDraggedSinceMouseDown()) return;
         owner.s.selected = index;
         owner.refresh();
+        if (e.mods.isPopupMenu()) owner.showTrackPanel(index, *this);
     }
 
 private:
     MainComponent& owner;
     int index;
     IconButton muteButton{T("음소거"), icon::speaker()};
+    IconButton moreButton{T("트랙 설정 (볼륨·팬·솔로·시작 위치·삭제)"), icon::settings()};
+};
+
+// ---- 트랙 설정 (말풍선) ---------------------------------------------------------
+class MainComponent::TrackPanel : public juce::Component {
+public:
+    TrackPanel(MainComponent& o, int i) : owner(o), index(i) {
+        auto* t = owner.s.trackOf(index);
+        const auto& p = owner.s.project();
+        setup(volume, 0, 200, 1, t ? t->volume * 100.0 : 100.0, " %");
+        setup(pan, -100, 100, 1, t ? t->pan * 100.0 : 0.0, "");
+        const double maxSec = juce::jmax(60.0, (double)owner.s.totalSamples() / juce::jmax(1, p.hdr.sampFreq) + 30.0);
+        setup(start, 0, maxSec, 0.01, p.prjItems[index].offset / juce::jmax(1, p.hdr.sampFreq), " s");
+        volume.setDoubleClickReturnValue(true, 100.0);
+        pan.setDoubleClickReturnValue(true, 0.0);
+        volume.onValueChange = [this] { edit([this](vslib::Track& tr) { tr.volume = volume.getValue() / 100.0; }); };
+        pan.onValueChange = [this] { edit([this](vslib::Track& tr) { tr.pan = pan.getValue() / 100.0; }); };
+        start.onValueChange = [this] { owner.s.setItemOffset(index, start.getValue()); };
+        solo.setButtonText(T("솔로"));
+        mute.setButtonText(T("음소거"));
+        solo.setToggleState(t && t->solo, juce::dontSendNotification);
+        mute.setToggleState(t && t->mute, juce::dontSendNotification);
+        solo.onClick = [this] { edit([this](vslib::Track& tr) { tr.solo = solo.getToggleState() ? 1 : 0; }); };
+        mute.onClick = [this] { owner.s.setTrackMute(index, mute.getToggleState()); };
+        removeButton.setButtonText(T("트랙 삭제"));
+        setVariant(removeButton, "chip");
+        removeButton.onClick = [this] {
+            auto& own = owner;
+            const int idx = index;
+            const auto name = owner.s.itemName(index);
+            if (auto* box = findParentComponentOfClass<juce::CallOutBox>()) box->dismiss();
+            juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::WarningIcon, T("트랙 삭제"),
+                name + T(" 트랙을 프로젝트에서 뺍니다. 되돌릴 수 없습니다 (원본 파일은 그대로)."),
+                T("삭제"), T("취소"), nullptr,
+                juce::ModalCallbackFunction::create([&own, idx](int r) { if (r == 1) { own.s.removeItem(idx); own.refresh(); } }));
+        };
+        for (juce::Component* c : std::initializer_list<juce::Component*>{&volume, &pan, &start, &solo, &mute, &removeButton})
+            addAndMakeVisible(c);
+        setSize(320, 236);
+    }
+    void paint(juce::Graphics& g) override {
+        g.setColour(col::text);
+        g.setFont(font(14.5f, true));
+        g.drawText(owner.s.itemName(index), getLocalBounds().reduced(14, 0).removeFromTop(34), juce::Justification::centredLeft, true);
+        g.setColour(col::muted);
+        g.setFont(font(12.5f));
+        for (auto* sl : {&volume, &pan, &start}) {
+            const char* name = sl == &volume ? "볼륨" : sl == &pan ? "팬" : "시작 위치";
+            g.drawText(T(name), juce::Rectangle<int>(14, sl->getY(), 70, sl->getHeight()), juce::Justification::centredLeft, false);
+        }
+    }
+    void resized() override {
+        auto r = getLocalBounds().reduced(14, 0);
+        r.removeFromTop(36);
+        for (auto* sl : {&volume, &pan, &start}) sl->setBounds(r.removeFromTop(36).withTrimmedLeft(74).reduced(0, 4));
+        r.removeFromTop(8);
+        auto row = r.removeFromTop(30);
+        solo.setBounds(row.removeFromLeft(80));
+        mute.setBounds(row.removeFromLeft(90));
+        removeButton.setBounds(row.removeFromRight(100));
+    }
+
+private:
+    void setup(juce::Slider& sl, double lo, double hi, double step, double v, const char* suffix) {
+        sl.setSliderStyle(juce::Slider::LinearHorizontal);
+        sl.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
+        sl.setRange(lo, hi, step);
+        sl.setTextValueSuffix(suffix);
+        sl.setValue(v, juce::dontSendNotification);
+    }
+    void edit(const std::function<void(vslib::Track&)>& fn) {
+        auto* t = owner.s.trackOf(index);
+        if (!t) return;
+        {
+            const juce::ScopedLock sl(owner.s.lock);
+            fn(*t);
+            owner.s.dirty = true;
+        }
+        owner.refresh();
+    }
+    MainComponent& owner;
+    int index;
+    juce::Slider volume, pan, start;
+    juce::ToggleButton solo, mute;
+    juce::TextButton removeButton;
+};
+
+// ---- 비브라토 크기 (말풍선) -----------------------------------------------------
+class MainComponent::VibratoPanel : public juce::Component {
+public:
+    explicit VibratoPanel(MainComponent& o) : owner(o) {
+        depth.setSliderStyle(juce::Slider::LinearHorizontal);
+        depth.setTextBoxStyle(juce::Slider::TextBoxRight, true, 60, 22);
+        depth.setRange(0, 250, 1);
+        depth.setTextValueSuffix(" %");
+        depth.setValue(100, juce::dontSendNotification);
+        depth.onDragStart = [this] { owner.pitch.beginVibrato(); active = true; };
+        depth.onValueChange = [this] { if (active) owner.pitch.setVibrato(depth.getValue() / 100.0); };
+        depth.onDragEnd = [this] { if (active) { owner.pitch.endVibrato(); active = false; } };
+        addAndMakeVisible(depth);
+        for (int k = 0; k < 3; ++k) {
+            static const int vals[] = {0, 50, 150};
+            static const char* names[] = {"없애기", "절반", "1.5배"};
+            presets[k].setButtonText(T(names[k]));
+            setVariant(presets[k], "chip");
+            const int v = vals[k];
+            presets[k].onClick = [this, v] {
+                owner.pitch.beginVibrato();
+                owner.pitch.setVibrato(v / 100.0);
+                owner.pitch.endVibrato();
+                depth.setValue(100, juce::dontSendNotification);
+            };
+            addAndMakeVisible(presets[k]);
+        }
+        setSize(320, 132);
+    }
+    void paint(juce::Graphics& g) override {
+        g.setColour(col::text);
+        g.setFont(font(14.5f, true));
+        g.drawText(T("비브라토 · 떨림 크기"), juce::Rectangle<int>(14, 4, 290, 26), juce::Justification::centredLeft, false);
+        g.setColour(col::faint);
+        g.setFont(font(12.0f));
+        g.drawText(T("선택 영역 (없으면 전체). 끌 때마다 지금 피치 기준으로 다시 계산"),
+                   juce::Rectangle<int>(14, 28, 300, 18), juce::Justification::centredLeft, true);
+    }
+    void resized() override {
+        depth.setBounds(10, 52, 300, 30);
+        for (int k = 0; k < 3; ++k) presets[k].setBounds(14 + k * 100, 92, 92, 28);
+    }
+
+private:
+    MainComponent& owner;
+    juce::Slider depth;
+    juce::TextButton presets[3];
+    bool active = false;
 };
 
 class MainComponent::Sidebar : public juce::Component {
@@ -181,6 +326,10 @@ public:
         setVariant(resetButton, "chip");
         snapButton.setTooltip(T("노트마다 가까운 반음으로 옮깁니다 (비브라토는 그대로). 선택 영역이 있으면 그 안에서만."));
         resetButton.setTooltip(T("편집을 지우고 원래 피치로 (선택 영역이 있으면 그 안에서만)"));
+        vibratoButton.setButtonText(T("비브라토"));
+        setVariant(vibratoButton, "chip");
+        vibratoButton.setTooltip(T("비브라토·떨림을 줄이거나 키웁니다"));
+        vibratoButton.onClick = [this] { owner.showVibratoPanel(vibratoButton); };
         snapButton.onClick = [this] { owner.pitch.snapToNotes(); };
         resetButton.onClick = [this] { owner.pitch.resetSelection(); };
         undoButton.onClick = [this] { owner.s.undo(); owner.pitch.repaint(); };
@@ -188,7 +337,7 @@ public:
         rewindButton.onClick = [this] { owner.s.seek(0); };
         playButton.primaryCircle = true;
         playButton.onClick = [this] { owner.s.togglePlay(); };
-        for (juce::Component* c : std::initializer_list<juce::Component*>{&drawTool, &selectTool, &snapButton, &resetButton,
+        for (juce::Component* c : std::initializer_list<juce::Component*>{&drawTool, &selectTool, &snapButton, &resetButton, &vibratoButton,
                                                                           &undoButton, &redoButton, &rewindButton, &playButton})
             addAndMakeVisible(c);
     }
@@ -197,6 +346,10 @@ public:
         const bool idle = owner.s.busy.isEmpty();
         for (juce::Component* c : std::initializer_list<juce::Component*>{&drawTool, &selectTool, &snapButton, &resetButton})
             c->setEnabled(has && idle);
+        const bool pitchLane = owner.pitch.getParam() == PitchEditor::Param::Pitch;
+        snapButton.setEnabled(has && idle && pitchLane);
+        vibratoButton.setEnabled(has && idle && pitchLane);
+        resetButton.setTooltip(T("편집을 지우고 원래대로 (지금 편집 대상만, 선택 영역이 있으면 그 안에서만)"));
         undoButton.setEnabled(owner.s.canUndo() && idle);
         redoButton.setEnabled(owner.s.canRedo() && idle);
         playButton.setEnabled(owner.s.totalSamples() > 0);
@@ -244,6 +397,8 @@ public:
         snapButton.setBounds(r.removeFromLeft(108).reduced(0, 4));
         r.removeFromLeft(6);
         resetButton.setBounds(r.removeFromLeft(88).reduced(0, 4));
+        r.removeFromLeft(6);
+        vibratoButton.setBounds(r.removeFromLeft(88).reduced(0, 4));
         r.removeFromLeft(10);
         divider2 = r.getX();
         r.removeFromLeft(8);
@@ -253,9 +408,9 @@ public:
 
 private:
     MainComponent& owner;
-    IconButton drawTool{T("그리기 (D) · Shift: 반음 단위"), icon::pencil()};
-    IconButton selectTool{T("선택 (S) · 영역을 끌어 고르고, 안쪽을 위아래로 끌면 옮김"), icon::cursor()};
-    juce::TextButton snapButton, resetButton;
+    IconButton drawTool{T("그리기 (D) · 피치에서 Shift: 반음 단위"), icon::pencil()};
+    IconButton selectTool{T("선택 (S) · 영역을 끌어 고르고 안쪽을 위아래로 끌면 옮김. 노트를 잡아 끌면 그 노트를, 두 번 누르면 음정 맞추기"), icon::cursor()};
+    juce::TextButton snapButton, resetButton, vibratoButton;
     IconButton undoButton{T("되돌리기 (⌘Z)"), icon::undo()};
     IconButton redoButton{T("다시 하기 (⇧⌘Z)"), icon::redo()};
     IconButton rewindButton{T("처음으로"), icon::rewind()};
@@ -285,6 +440,31 @@ MainComponent::MainComponent(bool withAudio) {
         s.setSynthMode(s.selected, mode, [this](juce::String e) { if (e.isNotEmpty()) showError(e); });
     };
     addAndMakeVisible(synthBox);
+
+    for (int k = 0; k < (int)PitchEditor::Param::Count; ++k)
+        paramBox.addItem(juce::String(k + 1) + "  " + T(PitchEditor::info((PitchEditor::Param)k).name), k + 1);
+    paramBox.setTooltip(T("편집 대상 (숫자 1~9)"));
+    paramBox.onChange = [this] {
+        const int id = paramBox.getSelectedId();
+        if (id > 0) pitch.setParam((PitchEditor::Param)(id - 1));
+        composer->sync();
+        pitch.grabKeyboardFocus();
+    };
+    addAndMakeVisible(paramBox);
+
+    tempoSlider.setSliderStyle(juce::Slider::LinearBar);
+    tempoSlider.setRange(40, 300, 1);
+    tempoSlider.setTextValueSuffix(" BPM");
+    tempoSlider.setTooltip(T("템포 (끌거나 두 번 눌러 입력)"));
+    tempoSlider.setColour(juce::Slider::trackColourId, col::hover);
+    tempoSlider.onValueChange = [this] { s.setTempo(tempoSlider.getValue()); pitch.repaint(); };
+    addAndMakeVisible(tempoSlider);
+    metroButton.setButtonText(T("메트로놈"));
+    setVariant(metroButton, "chip");
+    metroButton.setClickingTogglesState(true);
+    metroButton.setTooltip(T("재생할 때 박자 소리 + 편집 화면에 박자선 (내보내기에는 안 들어감)"));
+    metroButton.onClick = [this] { s.metronome = metroButton.getToggleState(); pitch.repaint(); };
+    addAndMakeVisible(metroButton);
 
     saveButton.setButtonText(T("저장"));
     exportButton.setButtonText(T("내보내기"));
@@ -321,6 +501,12 @@ void MainComponent::refresh() {
     pitch.setVisible(s.item(s.selected) != nullptr);
     if (auto* it = s.item(s.selected)) synthBox.setSelectedId(it->hdr.synthMode + 1, juce::dontSendNotification);
     synthBox.setVisible(s.item(s.selected) != nullptr);
+    paramBox.setVisible(s.item(s.selected) != nullptr);
+    paramBox.setSelectedId((int)pitch.getParam() + 1, juce::dontSendNotification);
+    tempoSlider.setVisible(s.numItems() > 0);
+    metroButton.setVisible(s.numItems() > 0);
+    tempoSlider.setValue(s.tempo() > 0 ? s.tempo() : 120.0, juce::dontSendNotification);
+    metroButton.setToggleState(s.metronome, juce::dontSendNotification);
     saveButton.setEnabled(s.numItems() > 0 && s.busy.isEmpty());
     exportButton.setEnabled(s.numItems() > 0 && s.busy.isEmpty());
     sidebar->sync();
@@ -371,8 +557,10 @@ void MainComponent::paint(juce::Graphics& g) {
     g.setFont(font(13.0f));
     juce::String title = s.projectFile.existsAsFile() ? s.projectFile.getFileNameWithoutExtension() : T("제목 없음");
     if (s.dirty) title << T(" · 수정됨");
-    const int titleX = synthBox.isVisible() ? synthBox.getRight() + 14 : sidebarToggle.getRight() + 12;
-    g.drawText(title, juce::Rectangle<int>(titleX, top.getY(), 320, kTopH), juce::Justification::centredLeft, true);
+    const int titleX = paramBox.isVisible() ? paramBox.getRight() + 14 : sidebarToggle.getRight() + 12;
+    const int titleR = metroButton.isVisible() ? metroButton.getX() - 10 : saveButton.getX() - 10;
+    if (titleR - titleX > 40)
+        g.drawText(title, juce::Rectangle<int>(titleX, top.getY(), titleR - titleX, kTopH), juce::Justification::centredLeft, true);
 
     if (s.item(s.selected) == nullptr) {
         // 첫 화면
@@ -484,10 +672,16 @@ void MainComponent::resized() {
     auto top = r.removeFromTop(kTopH).reduced(12, 10);
     sidebarToggle.setBounds(top.removeFromLeft(36));
     top.removeFromLeft(6);
-    synthBox.setBounds(top.removeFromLeft(190));
-    exportButton.setBounds(top.removeFromRight(104));
+    synthBox.setBounds(top.removeFromLeft(168));
+    top.removeFromLeft(6);
+    paramBox.setBounds(top.removeFromLeft(140));
+    exportButton.setBounds(top.removeFromRight(100));
     top.removeFromRight(8);
-    saveButton.setBounds(top.removeFromRight(72));
+    saveButton.setBounds(top.removeFromRight(66));
+    top.removeFromRight(12);
+    tempoSlider.setBounds(top.removeFromRight(92).reduced(0, 3));
+    top.removeFromRight(6);
+    metroButton.setBounds(top.removeFromRight(86));
     composer->setBounds(composerArea());
     pitch.setBounds(r.withTrimmedLeft(16).withTrimmedRight(16).withTrimmedBottom(112));
     if (pitch.isVisible()) pitch.fitView();
@@ -599,6 +793,17 @@ void MainComponent::exportMix() {
                              if (auto e = s.exportMix(f); e.isNotEmpty()) showError(e);
                              else { toast.clear(); f.revealToUser(); }
                          });
+}
+
+void MainComponent::showTrackPanel(int index, juce::Component& anchor) {
+    if (!s.item(index) || s.busy.isNotEmpty()) return;
+    auto panel = std::make_unique<TrackPanel>(*this, index);
+    juce::CallOutBox::launchAsynchronously(std::move(panel), anchor.getScreenBounds(), nullptr);
+}
+
+void MainComponent::showVibratoPanel(juce::Component& anchor) {
+    if (!s.item(s.selected) || s.busy.isNotEmpty()) return;
+    juce::CallOutBox::launchAsynchronously(std::make_unique<VibratoPanel>(*this), anchor.getScreenBounds(), nullptr);
 }
 
 void MainComponent::showAudioSettings() {

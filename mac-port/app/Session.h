@@ -37,6 +37,14 @@ public:
     void newProject();
     void setSynthMode(int itemIndex, int mode, std::function<void(juce::String)> done);
     void setTrackMute(int itemIndex, bool mute);
+    vslib::Track* trackOf(int itemIndex) { return item(itemIndex) ? &proj->tracks[proj->prjItems[itemIndex].track] : nullptr; }
+    void setItemOffset(int itemIndex, double seconds);
+    void removeItem(int itemIndex);
+
+    // 템포·메트로놈 (재생에만 섞는다. 내보내기에는 넣지 않음)
+    bool metronome = false;
+    double tempo() const { return proj->hdr.tempo; }
+    void setTempo(double bpm);
 
     // 재생
     void attachAudio();
@@ -61,12 +69,14 @@ public:
     void getNextAudioBlock(const juce::AudioSourceChannelInfo&) override;
 
 private:
-    struct Snap { int item; std::vector<int16_t> pit, fix; };
+    // 되돌리기: 아이템의 제어점 전체와 노트 표를 통째로 보관
+    struct Snap { int item = -1; std::vector<vslib::CtrlPnt> ctrl; std::vector<uint8_t> notes; int32_t nNote = 0; };
     Snap snapOf(int itemIndex) const;
     void restore(const Snap&);
     juce::String prepareWave(const juce::File& in, juce::File& wavOut, int& fs) const;
     juce::String insertItem(std::unique_ptr<vslib::Project> tmp, const juce::File& source);
     void updateRatio();
+    void reopenEngines();
 
     std::unique_ptr<vslib::Project> proj;
     std::atomic<bool> playing{false};

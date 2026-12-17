@@ -34,6 +34,8 @@ private:
     class TrackRow;
     class Sidebar;
     class Composer;
+    class TrackPanel;
+    class VibratoPanel;
 
     void changeListenerCallback(juce::ChangeBroadcaster*) override;
     void timerCallback() override;
@@ -44,6 +46,8 @@ private:
     void showAudioSettings();
     void showError(const juce::String& msg);
     void updateToolButtons();
+    void showTrackPanel(int index, juce::Component& anchor);
+    void showVibratoPanel(juce::Component& anchor);
     juce::Rectangle<int> contentArea() const;
     juce::Rectangle<int> composerArea() const;
     std::vector<juce::Rectangle<int>> suggestionCards() const;
@@ -55,8 +59,9 @@ private:
     std::unique_ptr<Composer> composer;
 
     ui::IconButton sidebarToggle{ui::T("사이드바"), ui::icon::sidebar()};
-    juce::ComboBox synthBox;
-    juce::TextButton saveButton, exportButton;
+    juce::ComboBox synthBox, paramBox;
+    juce::TextButton saveButton, exportButton, metroButton;
+    juce::Slider tempoSlider;
 
     bool sidebarOpen = true;
     bool dragOver = false;
