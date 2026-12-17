@@ -118,6 +118,7 @@ private:
     int lastNumItems = 0;
     int seekMs = 3000;                // 원본 설정: 시크 시간
     int lastPitchW = 0;
+    bool fitTimelinePending = false;
     std::map<int, juce::KeyPress> shortcuts;   // 원본 31: 명령 번호 → 단축키 (사용자 설정)
     juce::String backgroundFile;
     bool clearPit = true;

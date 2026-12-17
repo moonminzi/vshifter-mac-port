@@ -87,7 +87,10 @@ void MainComponent::syncTabs() {
     for (auto it = timeline.selectedTracks.begin(); it != timeline.selectedTracks.end();)
         it = *it >= s.numTracks() ? timeline.selectedTracks.erase(it) : std::next(it);
     tabIds.erase(std::remove_if(tabIds.begin(), tabIds.end(), [this](int id) { return itemOfId(id) < 0; }), tabIds.end());
-    if (lastNumItems == 0 && s.numItems() > 0 && !s.item(s.selected)) s.selected = 0;   // 처음 연 프로젝트·오디오
+    if (lastNumItems == 0 && s.numItems() > 0) {   // 처음 연 프로젝트·오디오: 첫 아이템을 열고 타임라인 전체 보기
+        if (!s.item(s.selected)) s.selected = 0;
+        fitTimelinePending = true;
+    }
     lastNumItems = s.numItems();
     if (s.item(s.selected) && currentTab() < 0) tabIds.push_back(s.project().prjItems[s.selected].id);
     tabBar.names.clear();

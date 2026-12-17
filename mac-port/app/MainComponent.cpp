@@ -740,6 +740,7 @@ void MainComponent::resized() {
         const bool editorOpen = s.item(s.selected) != nullptr;
         const int h = editorOpen ? juce::jlimit(90, juce::jmax(90, area.getHeight() - 200), timelineH) : area.getHeight();
         timeline.setBounds(area.removeFromTop(h));
+        if (fitTimelinePending && timeline.getWidth() > 0) { fitTimelinePending = false; timeline.zoomFit(); }
         area.removeFromTop(4);
     }
     if (!tabIds.empty()) tabBar.setBounds(area.removeFromTop(30));
