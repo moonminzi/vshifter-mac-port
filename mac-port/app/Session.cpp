@@ -18,6 +18,8 @@ void postBack(std::shared_ptr<std::atomic<bool>> alive, std::function<void()> fn
 } // namespace
 
 Session::Session() {
+    // WORLD: 재생 블록(~10 ms)으로 잘게 불러도 한 번에 합성한 것과 같게 (원본 엔진은 호출 경계마다 프레임이 끼어 깨짐)
+    W4VS_SetSeamless(1);
     vslib::CreateProject(proj);
     tempDir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("VocalShifterMac");
     tempDir.createDirectory();

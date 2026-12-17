@@ -120,6 +120,8 @@ int32_t     W4VS_SynthesizeW(W4VSHandle* h, const VSHostCallbacks* cb, VSHostCtx
 // [관찰] samplePos부터 count 샘플을 out[count][2] (스테레오 double)에 합성. 음량/팬 적용 포함.
 int32_t     W4VS_Synthesize(W4VSHandle* h, const VSHostCallbacks* cb, VSHostCtx* ctx,
                             int32_t samplePos, int32_t count, double* out);
+// [포팅 추가] 1 이면 호출을 잘게 나눠도 한 번에 합성한 것과 같은 출력 (재생용). 0 = 원본 그대로 (기본)
+void        W4VS_SetSeamless(int on);
 
 // ---------------------------------------------------------------------------
 // 엔진 내부 WORLD 설정값 [관찰] OpenWaveFile 상수

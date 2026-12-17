@@ -57,6 +57,11 @@ uint8_t g_initBlock[8] = {};  // [관찰] Initialize가 최대 8바이트를 전
 RandnState makeSeededRng() { RandnState r; randn_reseed(&r); return r; }
 RandnState g_synthRng = makeSeededRng();
 
+// [포팅 추가] 이어지는 호출(samplePos == nextPos)에서 원본은 남은 출력을 다 꺼내기 전에 새 프레임을 하나 더 넣는다.
+//  호출이 잘게 나뉠수록(재생 블록 ~10 ms) 경계마다 5 ms 프레임이 끼어 소리가 깨진다. seamless 이면 먼저 꺼내고
+//  모자랄 때만 프레임을 넣는다 — 한 번에 합성한 결과와 같아져 호출 크기에 상관없다. 기본은 원본 그대로 (비교 도구용).
+int g_seamless = 0;
+
 // [관찰] 호스트 피치: 440 * 2^((cent - 6900) / 1200)
 double centToHz(double cent) { return 440.0 * std::pow(2.0, (cent - 6900.0) / 1200.0); }
 // [관찰] 피치 범위: MIDI 노트 번호. 440 * 2^((note - 69) / 12)
@@ -659,7 +664,20 @@ int32_t W4VS_Synthesize(W4VSHandle* h, const VSHostCallbacks* cb, VSHostCtx* ctx
     if (samplePos < 0) return 0;
 
     int produced = 0;
-    if (samplePos == h->nextPos) {
+    const bool continuing = samplePos == h->nextPos;
+    if (continuing && g_seamless && h->leftover > count) {   // 남은 출력만으로 채워지는 짧은 호출
+        for (int j = 0; j < count; ++j) {
+            out[j * 2] = h->synthOut[(size_t)j * 2];
+            out[j * 2 + 1] = h->synthOut[(size_t)j * 2 + 1];
+        }
+        const int rest = h->leftover - count;
+        for (int j = 0; j < rest * 2; ++j) h->synthOut[(size_t)j] = h->synthOut[(size_t)count * 2 + (size_t)j];
+        h->leftover = rest;
+        h->nextPos = samplePos + count;
+        applyStereoGain(h->header.fs, cb, ctx, out, samplePos, count);
+        return 0;
+    }
+    if (continuing) {
         if (h->leftover > 0) {
             produced = std::min(h->leftover, count);
             for (int j = 0; j < produced; ++j) {
@@ -675,7 +693,9 @@ int32_t W4VS_Synthesize(W4VSHandle* h, const VSHostCallbacks* cb, VSHostCtx* ctx
 
     WorldSynthesizer* sy = &h->synth;
     sy->randn_state = g_synthRng;
+    bool skipAdd = g_seamless && continuing;   // 이미 넣은 프레임에서 먼저 꺼낸다
     for (;;) {
+      if (!skipAdd) {
         const double t = cb->mapTimeEditToOrg(ctx, (double)(samplePos + produced));
         const int frame = h->frameAt(t, hostFrames);
         h->ensureFrame(frame);
@@ -702,6 +722,8 @@ int32_t W4VS_Synthesize(W4VSHandle* h, const VSHostCallbacks* cb, VSHostCtx* ctx
         h->shiftFormant(rec.rec18);
         h->adjustAperiodicity(rec.rec1a, aperMode);
         AddParameters(&f0, 1, &h->spWork, &h->apWork, sy);
+      }
+      skipAdd = false;
 
         while (Synthesis2(sy)) {
             int n = kSynthBufferSize;
@@ -725,7 +747,10 @@ int32_t W4VS_Synthesize(W4VSHandle* h, const VSHostCallbacks* cb, VSHostCtx* ctx
                 goto done;
             }
         }
-        if (produced == count) break;
+        if (produced == count) {
+            if (g_seamless) h->nextPos = samplePos + count;   // 남은 출력만으로 채운 호출도 이어지게
+            break;
+        }
         if (IsLocked(sy)) break;
     }
 done:
@@ -733,5 +758,7 @@ done:
     applyStereoGain(h->header.fs, cb, ctx, out, samplePos, count);
     return 0;
 }
+
+void W4VS_SetSeamless(int on) { g_seamless = on ? 1 : 0; }
 
 } // extern "C"
