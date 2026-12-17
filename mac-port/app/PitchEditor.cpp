@@ -106,6 +106,20 @@ juce::Colour PitchEditor::origColour() const {
     return param == Param::Dynamics ? view.colours[5] : view.colours[0];
 }
 
+void PitchEditor::scrollPage(int dir) {
+    if (!cur()) return;
+    frameLeft += dir * plot().getWidth() / pxPerFrame;
+    clampView();
+    repaint();
+}
+
+void PitchEditor::scrollToEdge(bool end) {
+    if (!cur()) return;
+    frameLeft = end ? 1.0e15 : -1.0e15;
+    clampView();
+    repaint();
+}
+
 void PitchEditor::scrollToProjectSample(double sample) {
     if (!cur()) return;
     const double f = projectToFrame(item, sample);

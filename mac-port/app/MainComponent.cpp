@@ -772,7 +772,7 @@ bool MainComponent::keyPressed(const juce::KeyPress& k) {
         if (c == 'S' || c == 's') { save(mods.isShiftDown()); return true; }
         if (c == 'O' || c == 'o') { openProject(); return true; }
         if (c == 'I' || c == 'i') { addAudio(); return true; }
-        if (c == 'E' || c == 'e') { exportMix(); return true; }
+        if ((c == 'E' || c == 'e') && mods.isShiftDown()) { exportMix(); return true; }
         if (c == '[') { runAppCommand(10102); return true; }
         if (c == ']') { runAppCommand(10101); return true; }
         if (c == ',') { showPreferences(); return true; }

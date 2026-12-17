@@ -79,6 +79,8 @@ public:
     std::function<void(int labelIndex)> onLabelDoubleClick;   // 라벨을 두 번 누르면 (원본 290 라벨 편집)
     std::function<void(double frameLeftProjectSample)> onScrolled;   // 162 동기 스크롤
     void scrollToProjectSample(double sample);                         // 프로젝트 시각이 왼쪽 끝에 오도록
+    void scrollPage(int dir);        // 원본 134/135 PgUp/PgDn: 한 화면씩 가로 스크롤
+    void scrollToEdge(bool end);     // 원본 136/137 Home/End: 처음·끝으로 스크롤
     static juce::String noteLabel(int midi, int format);             // 음계 표시 형식
     void setRedrawRate(int hz) { view.redrawHz = hz; startTimerHz(juce::jlimit(5, 60, hz)); }
     void nudgeSelection(int direction, bool fine);   // ↑↓: 피치는 반음(fine: 10 cent), 그 밖은 step

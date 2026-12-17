@@ -289,6 +289,7 @@ void MainComponent::loadMoreSettings() {
     if (cs.size() == 14)
         for (int k = 0; k < 14; ++k) v.colours[k] = juce::Colour((juce::uint32)cs[k].getHexValue64());
     shortcuts.clear();
+    if (!settings->containsKey("shortcutsVer")) setDefaultShortcuts();   // 처음이면 원본 기본값, 예전 사용자 설정은 그 위에
     for (const auto& tok : juce::StringArray::fromTokens(settings->getValue("shortcuts"), "|", "")) {
         const int id = tok.upToFirstOccurrenceOf("=", false, false).getIntValue();
         const auto kp = juce::KeyPress::createFromDescription(tok.fromFirstOccurrenceOf("=", false, false));
@@ -333,6 +334,7 @@ void MainComponent::saveMoreSettings() {
     settings->setValue("wheelMods", wm.joinIntoString(","));
     settings->setValue("colours", cs.joinIntoString(","));
     settings->setValue("shortcuts", sc.joinIntoString("|"));
+    settings->setValue("shortcutsVer", 1);
 }
 
 void MainComponent::applyViewSettings() {
@@ -498,10 +500,110 @@ void MainComponent::showShortcutEditor() {
     launch(dlg, T("단축키 설정"), this);
 }
 
+// 원본 start.txt f0028 표 (명령 번호, 기본 키, 쓰이는 창). Ctrl → 맥에서는 ⌘.
+// 맥 시스템이 먼저 가져가는 ⌘Q(종료)·⌘M(최소화)는 ⌘⌥Q·⌘⌥M 으로 옮긴다. Ctrl+Tab 은 맥에서도 Control+Tab.
+void MainComponent::setDefaultShortcuts() {
+    using KP = juce::KeyPress;
+    const int C = juce::ModifierKeys::commandModifier;
+#if JUCE_MAC
+    const int CQ = C | juce::ModifierKeys::altModifier;   // Q·M 자리
+#else
+    const int CQ = C;
+#endif
+    auto key = [&](int id, int code, int mods = 0) { shortcuts[id] = KP(code, juce::ModifierKeys(mods), 0); };
+    // 어디서나 (원본 v812 = 32755)
+    key(10001, 'N', C);   // 1 새 프로젝트
+    key(10002, 'O', C);   // 2 열기
+    key(10004, 'S', C);   // 3 저장
+    key(10010, 'Z', C);   // 23 되돌리기
+    key(10011, 'Y', C);   // 24 다시 하기
+    key(10337, KP::tabKey, juce::ModifierKeys::ctrlModifier);   // 37 창 전환
+    // 재생·스크롤 (원본 42~56 / 122~137: 주 창·편집 창 같은 키)
+    key(10342, KP::F2Key); key(10343, KP::F3Key); key(10344, KP::F4Key);
+    key(10345, KP::F5Key); key(10348, KP::F6Key);
+    key(10353, KP::pageUpKey); key(10354, KP::pageDownKey); key(10355, KP::homeKey); key(10356, KP::endKey);
+    // 주 창 (타임라인)
+    key(10365, KP::F7Key); key(10366, KP::F8Key);   // 65/66 편집·선택 도구
+    key(10392, 'T', C);    // 92 트랙 추가
+    key(10090, 'G', C);    // 93 트랙 설정
+    key(10406, 'I', C);    // 106 아이템 추가
+    key(10407, 'G', C);    // 107 아이템 설정
+    key(10408, 'Q', CQ);   // 108 아이템 EQ
+    key(10411, 'E', C);    // 111 아이템 편집
+    // 편집 창 공통 (원본 v812 = 32752)
+    key(195, 'C', C); key(196, 'V', C); key(188, 'A', C); key(191, 'R', C);
+    key(10013, KP::F7Key); key(10012, KP::F8Key); key(10014, KP::F9Key);   // 147~149 선택·펜·직선 도구
+    key(192, KP::F10Key); key(193, KP::F11Key);
+    // 편집 대상별 (같은 키가 대상마다 다른 명령)
+    const int D = KP::deleteKey;
+    key(214, D); key(215, 'F', C); key(216, 'I', C); key(217, 'T', C); key(218, 'M', CQ); key(219, 'E', C);
+    key(220, 'B', C); key(221, 'P', C); key(222, 'Q', CQ); key(223, 'U', C); key(224, 'K', C);
+    key(225, '1', C); key(226, '2', C);                                                   // 피치·노트
+    key(234, D); key(235, 'F', C); key(236, 'T', C);                                      // 포먼트
+    key(237, D); key(238, 'F', C); key(239, 'T', C); key(240, 'M', CQ); key(241, 'I', C);
+    key(242, 'U', C); key(243, 'W', C); key(244, 'E', C);                                 // 볼륨
+    key(246, D); key(247, 'F', C); key(248, 'T', C);                                      // 팬
+    key(249, D); key(250, 'E', C); key(251, 'F', C); key(252, 'M', CQ); key(253, 'B', C);
+    key(254, 'P', C); key(255, 'I', C); key(256, 'G', C); key(257, 'U', C);              // 다이내믹스
+    key(277, 'U', C); key(275, 'B', C); key(276, 'I', C);                                 // 유무성
+    key(278, D); key(279, 'F', C); key(280, 'T', C);                                      // 브레스
+    key(281, D); key(282, 'F', C); key(283, 'T', C);                                      // EQ1
+    key(284, D); key(285, 'F', C); key(286, 'T', C);                                      // EQ2
+}
+
+bool MainComponent::shortcutContextIsEditor() {
+    if (timeline.hasKeyboardFocus(true)) return false;
+    return pitch.isVisible() && s.item(s.selected) != nullptr;
+}
+
+bool MainComponent::shortcutActive(int id) {
+    const bool ide = shortcutContextIsEditor();
+    switch (id) {   // 주 창 명령
+    case 10365: case 10366: case 10392: case 10406: case 10411: return !ide;
+    case 10090: return !ide && timeline.selectedItems.empty();             // 트랙 설정: 아이템을 고르지 않았을 때
+    case 10407: case 10408: return !ide && (!timeline.selectedItems.empty() || s.item(s.selected));
+    case 10012: case 10013: case 10014: case 10015: return ide;            // 편집 도구
+    default: break;
+    }
+    if (id >= 10000) return true;
+    if (!ide) return false;
+    // 원본 v812 묶음: 16 PIT, 32 FRM, 64 VOL, 128 PAN, 256 DYN, 512 TIME, 1024 *PIT·유무성, 2048 BRE, 4096 EQ1, 8192 EQ2, 16384 HEQ
+    int want = -1;
+    if (id >= 214 && id <= 233) want = 0;
+    else if (id >= 234 && id <= 236) want = 1;
+    else if (id >= 237 && id <= 245) want = 2;
+    else if (id >= 246 && id <= 248) want = 3;
+    else if (id >= 249 && id <= 257) want = 4;
+    else if (id >= 258 && id <= 269) want = 5;
+    else if (id >= 270 && id <= 274) want = 6;
+    else if (id >= 275 && id <= 277) want = 11;
+    else if (id >= 278 && id <= 280) want = 7;
+    else if (id >= 281 && id <= 283) want = 8;
+    else if (id >= 284 && id <= 286) want = 9;
+    else if (id >= 287 && id <= 289) want = 10;
+    return want < 0 || makeEditContext().mode == want;
+}
+
 bool MainComponent::runShortcut(const juce::KeyPress& k) {
-    for (const auto& [id, kp] : shortcuts)
-        if (kp == k) { menuItemSelected(id, 0); return true; }
+    for (const auto& [id, kp] : shortcuts) {
+        if (!(kp == k) || !shortcutActive(id)) continue;
+        if (id < 10000 && s.busy.isNotEmpty()) return true;
+        if ((id == 195 || id == 196) && !pitch.hasSelection()) {
+            showError(T("먼저 편집 화면에서 구간을 선택하세요 (선택 도구로 끌기)"));
+            return true;
+        }
+        menuItemSelected(id, 0);
+        return true;
+    }
     return false;
+}
+
+void MainComponent::decorateShortcuts(juce::PopupMenu& m) {
+    for (juce::PopupMenu::MenuItemIterator it(m); it.next();) {
+        auto& i = it.getItem();
+        if (i.subMenu) { decorateShortcuts(*i.subMenu); continue; }
+        if (auto f = shortcuts.find(i.itemID); f != shortcuts.end()) i.shortcutKeyDescription = f->second.getTextDescriptionWithIcons();
+    }
 }
 
 // ---- 볼륨 조절 열기 (원본 33: sndvol) ---------------------------------------------

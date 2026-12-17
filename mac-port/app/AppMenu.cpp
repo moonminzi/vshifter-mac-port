@@ -3,6 +3,8 @@
 #include "MainComponent.h"
 #include <algorithm>
 #include <cstring>
+#include <functional>
+#include <set>
 
 using namespace ui;
 
@@ -136,7 +138,7 @@ juce::PopupMenu MainComponent::getMenuForIndex(int index, const juce::String&) {
         m.addItem(item(kSave, T("저장"), any && idle, false, cmdKey("S")));
         m.addItem(item(kSaveAs, T("다른 이름으로 저장…"), any && idle, false, cmdKey("Shift+S")));
         m.addSeparator();
-        m.addItem(item(kExportMix, T("WAV 내보내기…"), any && idle, false, cmdKey("E")));
+        m.addItem(item(kExportMix, T("WAV 내보내기…"), any && idle, false, cmdKey("Shift+E")));
         m.addItem(item(kExportOpen, T("WAV 내보내고 열기…"), any && idle));
         if (!macMenu) { m.addSeparator(); m.addItem(kQuit, T("끝내기")); }
         break;
@@ -274,13 +276,14 @@ juce::PopupMenu MainComponent::getMenuForIndex(int index, const juce::String&) {
         break;
     default: break;
     }
+    decorateShortcuts(m);
     return m;
 }
 
 void MainComponent::menuItemSelected(int id, int) {
     if (id <= 0) return;
     if (id < 10000) { runEditCommand(id); return; }
-    if (id >= 10340 && id < 10600) { runTimelineCommand(id); return; }
+    if (id >= 10330 && id < 10600) { runTimelineCommand(id); return; }
     runAppCommand(id);
 }
 
@@ -638,19 +641,41 @@ void MainComponent::showReanalyzeDialog() {   // 원본 114: 피치 탐색 범�
 
 // ---- 옵션·도움말 ---------------------------------------------------------------------
 void MainComponent::showShortcuts() {
+    // 메뉴를 돌며 지금 걸린 단축키를 모은다 (단축키 설정에서 바꾼 것 포함)
     juce::String t;
-    t << T("Space  재생 / 정지\nHome  처음으로\n")
-      << cmdKey("O") << T("  프로젝트 열기\n") << cmdKey("S") << T("  저장  (Shift: 다른 이름으로)\n")
-      << cmdKey("I") << T("  오디오 추가\n") << cmdKey("E") << T("  WAV 내보내기\n")
-      << cmdKey("Z") << T("  되돌리기  (Shift: 다시 하기)\n") << cmdKey("[ / ]") << T("  이전 / 다음 아이템\n")
-      << cmdKey(",") << T("  환경 설정\n\n")
-      << T("편집 화면\n")
-      << T("S / D / L / N  선택 / 펜 / 직선 / 노트 도구\n1~9  편집 대상 (피치·유무성·포먼트·…)\nF  전체 보기\n")
-      << T("+ / -  가로 확대 / 축소 (Shift: 세로)\n화살표 위·아래  선택 구간 옮기기 (Shift: 반음)\n")
-      << T("Delete  선택 구간 원래대로\nEsc  선택 해제\n") << cmdKey("A") << T("  전체 선택\n")
-      << T("Shift + 펜  반음 단위로 그리기\n휠  스크롤,  ") << cmdKey("휠") << T("  확대\n")
-      << T("노트 두 번 누르기  음정 맞추기 (노트 도구: 지우기)\n라벨 누르기  라벨 구간 선택,  두 번: 라벨 편집");
-    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::NoIcon, T("단축키 목록"), t, T("닫기"), this);
+    std::set<int> seen;
+    const auto names = getMenuBarNames();
+    std::function<void(const juce::PopupMenu&, const juce::String&)> walk = [&](const juce::PopupMenu& m, const juce::String& path) {
+        for (juce::PopupMenu::MenuItemIterator it(m); it.next();) {
+            const auto& i = it.getItem();
+            if (i.subMenu) { walk(*i.subMenu, path + " > " + i.text); continue; }
+            if (i.itemID <= 0 || seen.count(i.itemID)) continue;
+            seen.insert(i.itemID);
+            if (auto f = shortcuts.find(i.itemID); f != shortcuts.end())
+                t << f->second.getTextDescriptionWithIcons() << "   " << path << " > " << i.text << "\n";
+        }
+    };
+    for (int k = 0; k < names.size(); ++k) walk(getMenuForIndex(k, names[k]), names[k]);
+    t << T("\n같은 키라도 타임라인과 편집 화면, 편집 대상(피치·볼륨…)에 따라 다른 명령이 됩니다 (원본과 같음).\n")
+      << T("Space  재생 / 정지,  ← →  재생 위치 이동\n")
+      << T("편집 화면: S / D / L / N 도구,  1~9 편집 대상,  F 전체 보기,  + / - 확대,  ↑↓ 선택 구간 옮기기,  Esc 선택 해제\n")
+      << T("타임라인: E / R 도구,  Enter 아이템 편집\n")
+      << cmdKey("Shift+E") << T("  WAV 내보내기,  ") << cmdKey("I") << T("  오디오 추가,  ") << cmdKey("[ / ]") << T("  이전 / 다음 아이템,  ") << cmdKey(",") << T("  환경 설정");
+    auto* ed = new juce::TextEditor();
+    ed->setMultiLine(true);
+    ed->setReadOnly(true);
+    ed->setScrollbarsShown(true);
+    ed->setFont(font(14.0f));
+    ed->setText(t, false);
+    ed->setSize(720, 520);
+    juce::DialogWindow::LaunchOptions o;
+    o.content.setOwned(ed);
+    o.dialogTitle = T("단축키 목록");
+    o.componentToCentreAround = this;
+    o.dialogBackgroundColour = col::bg;
+    o.resizable = true;
+    o.useNativeTitleBar = true;
+    o.launchAsync();
 }
 
 void MainComponent::showAbout() {

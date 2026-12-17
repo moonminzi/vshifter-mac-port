@@ -76,6 +76,18 @@ void TimelineView::clampView() {
     trackScroll = juce::jlimit(0.0f, maxScroll, trackScroll);
 }
 
+void TimelineView::scrollPage(int dir) {
+    leftSample += dir * body().getWidth() * sampPerPx;
+    clampView();
+    repaint();
+}
+
+void TimelineView::scrollToEdge(bool end) {
+    leftSample = end ? 1.0e18 : 0.0;
+    clampView();
+    repaint();
+}
+
 void TimelineView::zoomBy(double f) {
     const double centre = s.isPlaying() ? (double)s.position() : sampleAt(body().getCentreX());
     sampPerPx /= f;

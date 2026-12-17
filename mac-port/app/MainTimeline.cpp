@@ -8,13 +8,15 @@ using namespace ui;
 namespace {
 constexpr int O = 10300;   // 원본 번호 → 이 앱 메뉴 번호
 enum : int {
-    kSeekBack = O + 42, kSeekFwd = O + 48,
+    kSwitchWnd = O + 37,
+    kSeekBack = O + 42, kStop = O + 43, kPlayStart = O + 44, kPlayPause = O + 45, kSeekFwd = O + 48,
+    kPageUp = O + 53, kPageDown = O + 54, kScrollHome = O + 55, kScrollEnd = O + 56,
     kTlZoomIn = O + 49, kTlZoomOut = O + 50, kTlTrackIn = O + 51, kTlTrackOut = O + 52,
     kTlAutoScroll = O + 57, kTlMeasure = O + 61, kTlSecond = O + 62, kTlSnap = O + 63,
     kTlEditTool = O + 65, kTlSelectTool = O + 66, kSnap0 = O + 67,   // ..O+85
     kTrackCut = O + 86, kTrackCopy, kTrackPaste, kTrackDelete, kTrackSelAll, kTrackSelNone, kTrackAdd,
     kItemCut = O + 99, kItemCopy, kItemPaste, kItemDelete, kItemSelAll, kItemSelNone, kItemNext, kItemAdd,
-    kItemEdit = O + 111,
+    kItemSettings = O + 107, kItemEq = O + 108, kItemEdit = O + 111,
     kTabClose = O + 117, kTabOthers, kTabLeft, kTabRight, kTabAll,
     kLayerWave = O + 141, kLayerLabels = O + 144, kPopup = O + 145, kShowClip = O + 146, kSyncScroll = O + 162,
     kShowTimeline = O + 200, kTlFit,
@@ -165,6 +167,8 @@ void MainComponent::addTimelineItems(juce::PopupMenu& m, int part) {
         m.addSeparator();
         m.addItem(mi(kItemAdd, T("아이템 추가 (선택 트랙, 재생 위치)…"), idle));
         m.addItem(mi(kItemEdit, T("아이템 편집 (탭 열기)"), selItems, false, "Enter"));
+        m.addItem(mi(kItemSettings, T("아이템 설정 (타임라인 선택)…"), idle && (selItems || s.item(s.selected))));
+        m.addItem(mi(kItemEq, T("아이템 EQ (타임라인 선택)…"), idle && (selItems || s.item(s.selected))));
         break;
     case 2: {   // 보기: 타임라인 (원본 49~52, 57, 61~85)
         m.addItem(mi(kShowTimeline, T("타임라인 보기"), true, showTimeline));
@@ -186,9 +190,18 @@ void MainComponent::addTimelineItems(juce::PopupMenu& m, int part) {
         m.addItem(mi(kTlMeasure, T("타임라인 소절 격자"), true, timeline.measureGrid));
         m.addItem(mi(kTlSecond, T("타임라인 초 격자"), true, timeline.secondGrid));
         m.addItem(mi(kTlAutoScroll, T("타임라인 자동 스크롤"), true, timeline.autoScroll));
+        m.addSeparator();
+        m.addItem(mi(kPageUp, T("한 화면 앞으로 스크롤"), any));
+        m.addItem(mi(kPageDown, T("한 화면 뒤로 스크롤"), any));
+        m.addItem(mi(kScrollHome, T("처음으로 스크롤"), any));
+        m.addItem(mi(kScrollEnd, T("끝으로 스크롤"), any));
+        m.addItem(mi(kSwitchWnd, T("타임라인 ↔ 편집 화면 전환"), any));
         break;
     }
-    case 3:   // 재생 (원본 42/48)
+    case 3:   // 재생 (원본 42~48)
+        m.addItem(mi(kStop, T("정지"), any));
+        m.addItem(mi(kPlayStart, T("처음부터 재생"), any));
+        m.addItem(mi(kPlayPause, T("재생 / 일시정지"), any));
         m.addItem(mi(kSeekBack, T("뒤로 ") + juce::String(seekMs / 1000.0, 1) + T("초"), any, false, juce::String::fromUTF8("←")));
         m.addItem(mi(kSeekFwd, T("앞으로 ") + juce::String(seekMs / 1000.0, 1) + T("초"), any, false, juce::String::fromUTF8("→")));
         break;
@@ -239,6 +252,30 @@ void MainComponent::runTimelineCommand(int id) {
     auto afterIndexChange = [this] { timeline.forgetItems(); refresh(); };
     switch (id) {
     case kSeekBack: seekBy(-seekMs / 1000.0); break;
+    case kStop: s.pause(); break;
+    case kPlayStart: s.seek(0); s.play(); break;
+    case kPlayPause: s.togglePlay(); break;
+    case kPageUp: case kPageDown: case kScrollHome: case kScrollEnd: {
+        const bool ide = shortcutContextIsEditor();
+        if (id == kPageUp || id == kPageDown) {
+            const int dir = id == kPageUp ? -1 : 1;
+            ide ? pitch.scrollPage(dir) : timeline.scrollPage(dir);
+        } else {
+            ide ? pitch.scrollToEdge(id == kScrollEnd) : timeline.scrollToEdge(id == kScrollEnd);
+        }
+        break;
+    }
+    case kSwitchWnd:
+        if (timeline.hasKeyboardFocus(true) && pitch.isVisible()) pitch.grabKeyboardFocus();
+        else if (timeline.isVisible()) timeline.grabKeyboardFocus();
+        break;
+    case kItemSettings: case kItemEq: {
+        const int it = timeline.selectedItems.empty() ? s.selected : *timeline.selectedItems.begin();
+        if (!s.item(it)) break;
+        if (it != s.selected) openTab(it);
+        runEditCommand(id == kItemSettings ? 168 : 169);
+        break;
+    }
     case kSeekFwd: seekBy(seekMs / 1000.0); break;
     case kTlZoomIn: timeline.zoomBy(1.5); break;
     case kTlZoomOut: timeline.zoomBy(1.0 / 1.5); break;

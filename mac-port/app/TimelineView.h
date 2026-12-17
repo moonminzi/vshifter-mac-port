@@ -27,6 +27,8 @@ public:
     // 원본 49~52
     void zoomBy(double factor);
     void zoomFit();
+    void scrollPage(int dir);        // 원본 53/54 PgUp/PgDn
+    void scrollToEdge(bool end);     // 원본 55/56 Home/End
     void zoomTracks(double factor);
     void setTool(Tool t) { tool = t; repaint(); }
     Tool getTool() const { return tool; }
