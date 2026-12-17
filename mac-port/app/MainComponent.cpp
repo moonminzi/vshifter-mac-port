@@ -490,8 +490,23 @@ MainComponent::MainComponent(bool withAudio) {
     addAndMakeVisible(exportButton);
 
     pitch.onEdited = [this] { refresh(); };
+    pitch.onLabelDoubleClick = [this](int) { runEditCommand(290); };   // 라벨 두 번 누르기 = 라벨 편집
     s.addChangeListener(this);
-    if (withAudio) s.attachAudio();
+    if (withAudio) {
+        s.attachAudio();
+        loadSettings();
+#if JUCE_MAC
+        juce::MenuBarModel::setMacMainMenu(this);
+        macMenu = true;
+#endif
+    }
+    if (!macMenu) {
+        menuButton.setButtonText(T("메뉴 ▾"));
+        setVariant(menuButton, "chip");
+        menuButton.setTooltip(T("원본 주 창 메뉴: 파일·편집·보기·재생·프로젝트·트랙·아이템·옵션·도움말"));
+        menuButton.onClick = [this] { showMenuPopup(); };
+        addAndMakeVisible(menuButton);
+    }
     setWantsKeyboardFocus(true);
     setSize(1280, 820);
     refresh();
@@ -500,6 +515,10 @@ MainComponent::MainComponent(bool withAudio) {
 
 MainComponent::~MainComponent() {
     stopTimer();
+#if JUCE_MAC
+    if (macMenu) juce::MenuBarModel::setMacMainMenu(nullptr);
+#endif
+    saveSettings();
     s.removeChangeListener(this);
     s.pause();
     juce::LookAndFeel::setDefaultLookAndFeel(nullptr);
@@ -530,7 +549,13 @@ void MainComponent::refresh() {
 
 void MainComponent::updateToolButtons() { composer->sync(); }
 
-void MainComponent::changeListenerCallback(juce::ChangeBroadcaster*) { refresh(); }
+void MainComponent::changeListenerCallback(juce::ChangeBroadcaster*) {
+    if (s.projectFile != lastProjectFile) {   // 열거나 저장한 프로젝트는 최근 파일로
+        lastProjectFile = s.projectFile;
+        if (lastProjectFile.existsAsFile()) { recent.addFile(lastProjectFile); saveSettings(); }
+    }
+    refresh();
+}
 
 void MainComponent::timerCallback() {
     if (s.busy.isNotEmpty()) { spin += 0.18f; repaint(composerArea().withY(kTopH).withHeight(60)); }
@@ -571,7 +596,7 @@ void MainComponent::paint(juce::Graphics& g) {
     g.setFont(font(13.0f));
     juce::String title = s.projectFile.existsAsFile() ? s.projectFile.getFileNameWithoutExtension() : T("제목 없음");
     if (s.dirty) title << T(" · 수정됨");
-    const int titleX = itemButton.isVisible() ? itemButton.getRight() + 14 : sidebarToggle.getRight() + 12;
+    const int titleX = itemButton.isVisible() ? itemButton.getRight() + 14 : (macMenu ? sidebarToggle.getRight() : menuButton.getRight()) + 12;
     const int titleR = metroButton.isVisible() ? metroButton.getX() - 10 : saveButton.getX() - 10;
     if (titleR - titleX > 40)
         g.drawText(title, juce::Rectangle<int>(titleX, top.getY(), titleR - titleX, kTopH), juce::Justification::centredLeft, true);
@@ -686,6 +711,7 @@ void MainComponent::resized() {
     auto top = r.removeFromTop(kTopH).reduced(12, 10);
     sidebarToggle.setBounds(top.removeFromLeft(36));
     top.removeFromLeft(6);
+    if (!macMenu) { menuButton.setBounds(top.removeFromLeft(72)); top.removeFromLeft(6); }
     synthBox.setBounds(top.removeFromLeft(168));
     top.removeFromLeft(6);
     paramBox.setBounds(top.removeFromLeft(140));
@@ -725,6 +751,14 @@ bool MainComponent::keyPressed(const juce::KeyPress& k) {
         if (c == 'O' || c == 'o') { openProject(); return true; }
         if (c == 'I' || c == 'i') { addAudio(); return true; }
         if (c == 'E' || c == 'e') { exportMix(); return true; }
+        if (c == '[') { runAppCommand(10102); return true; }
+        if (c == ']') { runAppCommand(10101); return true; }
+        if (c == ',') { showPreferences(); return true; }
+    }
+    if (pitch.isVisible() && !mods.isCommandDown()) {
+        const auto ch = k.getTextCharacter();
+        if (ch == '+' || ch == '=') { mods.isShiftDown() && ch == '+' ? pitch.zoomPitchBy(1.4) : pitch.zoomTimeBy(1.5); return true; }
+        if (ch == '-' || ch == '_') { mods.isShiftDown() ? pitch.zoomPitchBy(1.0 / 1.4) : pitch.zoomTimeBy(1.0 / 1.5); return true; }
     }
     return false;
 }
@@ -878,7 +912,8 @@ editops::Context MainComponent::makeEditContext() {
     if (s.item(s.selected)) {
         const auto& pi = s.project().prjItems[s.selected];
         c.key = juce::jlimit(0, 12, (int)pi.key);
-        c.tune = juce::jlimit(0, 3, (int)pi.tune);   // 사용자 음률(4)은 평균율로 계산
+        c.tune = juce::jlimit(0, 4, (int)pi.tune);
+        c.userTune = pi.userTune;
     }
     using P = PitchEditor::Param;
     switch (pitch.getParam()) {

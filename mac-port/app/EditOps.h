@@ -56,7 +56,8 @@ struct Context {
     int s = 0, n = 0;             // 선택 구간 [s, s+n) (원본 프레임)
     double playSample = 0.0;      // 재생 위치 (프로젝트 샘플)
     int key = 0;                  // 아이템 조 (0 = 없음, 1..12 = C..B)
-    int tune = 0;                 // 음률 0 평균율 1 순정률 2 피타고라스 3 중전
+    int tune = 0;                 // 음률 0 평균율 1 순정률 2 피타고라스 3 중전음률 4 사용자 정의
+    const int8_t* userTune = nullptr;   // 음률 4 의 C..B 차이 (cent) [관찰] PrjItem.userTune
     bool clearPit = true;         // 원본 설정 clearPit: *PIT 를 고치면 편집 피치도 같이
     bool logFade = false;         // 원본 설정 ideVolDynLog
     bool hasSel = false;          // 사용자가 구간을 실제로 골랐는지 (없으면 s/n 은 아이템 전체)

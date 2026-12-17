@@ -6,7 +6,27 @@
 
 class PitchEditor : public juce::Component, private juce::Timer {
 public:
-    enum class Tool { Draw, Select };
+    enum class Tool { Draw, Select, Line, Note };   // 원본 147~150 (선택·펜·직선·노트)
+
+    // 원본 편집 창 보기 메뉴 (v3677) 와 도구 옵션
+    struct View {
+        bool measureGrid = true;     // 61 소절 격자 (템포 박자선)
+        bool secondGrid = true;      // 62 초 격자
+        bool itemTime = false;       // 158 트랙 시간 / 159 아이템 시간 (눈금자)
+        bool autoScroll = true;      // 138
+        bool showLabels = true;      // 163
+        bool showFreq = false;       // 164 주파수 눈금
+        bool logVolDyn = false;      // 165 VOL·DYN 로그 축 (dB)
+        bool logWave = false;        // 166 파형 로그 축
+        bool layers = false;         // 140 다른 아이템 겹쳐 보기
+        bool layerNotes = true;      // 142 겹친 아이템의 노트
+        bool layerOriginal = false;  // 143 겹친 아이템의 원래 피치
+        bool showScale = false;      // 167 음계 표시 (아이템 키 밖의 줄을 어둡게)
+        bool showSpectrum = true;    // 175 분석 결과
+        bool semitoneDraw = false;   // 139 반음 단위로 그리기
+        int stabilize = 0;           // 151~156 펜 안정화 0..5
+    };
+    View view;
     enum class Param { Pitch, Voicing, Formant, Dynamics, Volume, Pan, Breath, Bright, Clear, Count };
 
     struct ParamInfo {
@@ -30,6 +50,10 @@ public:
     bool hasSelection() const { return selEnd > selStart; }
     void getSelection(int& a, int& b) const { selectionRange(a, b); }   // 선택이 없으면 아이템 전체
     void refreshView() { repaint(); }
+    void zoomTimeBy(double factor);     // 129/130
+    void zoomPitchBy(double factor);    // 132/133
+    void oneSamplePerPixel();           // 131
+    std::function<void(int labelIndex)> onLabelDoubleClick;   // 라벨을 두 번 누르면 (원본 290 라벨 편집)
     void nudgeSelection(int direction, bool fine);   // ↑↓: 피치는 반음(fine: 10 cent), 그 밖은 step
     void transposeSelection(int cents);
     void resetSelection();     // 지금 편집 대상만 원래대로
@@ -90,7 +114,16 @@ private:
     void paintValueCurve(juce::Graphics&, juce::Rectangle<float>);
     void paintRuler(juce::Graphics&, juce::Rectangle<float>);
     void paintKeys(juce::Graphics&, juce::Rectangle<float>);
-
+    void paintSpectrum(juce::Graphics&, juce::Rectangle<float>);
+    void paintLayers(juce::Graphics&, juce::Rectangle<float>);
+    double toNorm(double v) const;      // 편집 값 → 0..1 (아래 → 위). 로그 축이면 dB
+    double fromNorm(double n) const;
+    double frameToProject(int itemIdx, double frame) const;   // 원음 프레임 → 프로젝트 샘플
+    double projectToFrame(int itemIdx, double sample) const;
+    int labelAt(juce::Point<float> p) const;
+    double stabilized(double target);
+    juce::Image spectrumImage;
+    juce::String spectrumKey;
     Session& s;
     int item = -1;
     Tool tool = Tool::Draw;
@@ -99,7 +132,12 @@ private:
     double centTop = 8400.0, pxPerCent = 0.22;     // 세로 (피치)
     int selStart = 0, selEnd = 0;
 
-    enum class Drag { None, Draw, Select, Move, Pan, Seek } drag = Drag::None;
+    enum class Drag { None, Draw, Select, Move, Pan, Seek, Line, Note } drag = Drag::None;
+    std::vector<double> lineBase;    // 직선 도구: 누른 순간의 값 (아이템 전체)
+    int lineA = 0, lineLo = 0, lineHi = 0;
+    double lineV0 = 0.0;
+    int noteA = 0, noteB = 0;        // 노트 도구: 그리는 중인 노트
+    double noteCent = 0.0;
     int lastFrame = 0, anchorFrame = 0;
     double lastValue = 0.0, dragStartValue = 0.0;
     juce::Point<float> dragStartPos;

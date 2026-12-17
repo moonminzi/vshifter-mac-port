@@ -5,6 +5,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <atomic>
 #include <functional>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -42,6 +43,27 @@ public:
     vslib::Track* trackOf(int itemIndex) { return item(itemIndex) ? &proj->tracks[proj->prjItems[itemIndex].track] : nullptr; }
     void setItemOffset(int itemIndex, double seconds);
     void removeItem(int itemIndex);
+    // 원본 트랙·아이템 메뉴
+    juce::String duplicateItem(int itemIndex);                  // 아이템 복사 → 새 트랙에 붙여넣기 (CopyItem)
+    juce::String exportTrack(int track, const juce::File& f);   // 원본 95: 트랙 하나만 (믹스 모드 3)
+    void peakLevelAsync(std::function<void(double peak, int atSample)> done);   // 원본 26: 최대 음량 확인
+    // 원본 112/113: 원래 파일을 다시 읽는다. keepEdits 면 편집 값을 옮긴다 (CopyItemEditPrm)
+    void reloadItemAsync(int itemIndex, bool keepEdits, std::function<void(juce::String)> done);
+    // 원본 114: 피치 탐색 범위(MIDI 노트)를 바꿔 다시 분석. 피치 말고 다른 편집 값은 유지한다
+    void reanalyzePitchAsync(int itemIndex, int lowNote, int highNote, std::function<void(juce::String)> done);
+
+    // 스펙트럼 (원본 175/176 InitItemSpcData·AnalyzeItemSpc: 편집 화면 뒤에 깔리는 음색 그림)
+    // 프레임(5 ms)마다 cent 2400..10780 을 20 cent 간격 (419 칸) dB 로. 0..255 = -90..0 dB
+    struct Spectrum {
+        int frames = 0;
+        static constexpr int kLo = 2400, kStep = 20, kBins = 420;
+        std::vector<uint8_t> mag;     // frames × kBins
+        double ratio = 0.5;           // 진하기 0..1 (원본 GetSpcRatio/4096 의 제곱근)
+        uint8_t at(int f, int b) const { return mag[(size_t)f * kBins + (size_t)b]; }
+    };
+    void analyzeSpectrumAsync(int itemIndex, std::function<void(juce::String)> done);
+    void deleteSpectrum(int itemIndex);
+    std::shared_ptr<Spectrum> spectrum(int itemIndex) const;
 
     // 템포·메트로놈 (재생에만 섞는다. 내보내기에는 넣지 않음)
     bool metronome = false;
@@ -63,6 +85,11 @@ public:
     juce::int64 loopStart() const { return loopA.load(); }
     juce::int64 loopEnd() const { return loopB.load(); }
     juce::int64 position() const { return playPos.load(); }
+    // 원본 160 솔로 (편집 중인 아이템만 재생), 161 아이템 안에서만 재생
+    std::atomic<bool> soloEdit{false}, limitToItem{false};
+    double metronomeVolume = 0.3;
+    int metronomeType = 0;   // 0 사인 1 톱니 2 임펄스 (원본 AddMetronome)
+    size_t undoLimit = 100;
 
     // 되돌리기 (선택 아이템의 피치·유무성 편집)
     void pushUndo(int itemIndex);
@@ -98,6 +125,9 @@ private:
     juce::AudioSourcePlayer player;
     std::unique_ptr<juce::ResamplingAudioSource> resampler;
     std::vector<Snap> undoStack, redoStack;
+    std::map<const vslib::Item*, std::shared_ptr<Spectrum>> spectra;
+    void replaceItem(int itemIndex, std::unique_ptr<vslib::Item> fresh);
+    bool itemRange(juce::int64& a, juce::int64& b) const;
     juce::File tempDir;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
 };

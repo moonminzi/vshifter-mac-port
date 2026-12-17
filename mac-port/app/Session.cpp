@@ -2,6 +2,8 @@
 
 #include <cstring>
 #include "Theme.h"
+#include "analyzer.h"
+#include "builtin_fft.h"
 #include "world4vs.h"
 
 using ui::T;
@@ -175,6 +177,7 @@ void Session::openProjectAsync(const juce::File& f, std::function<void(juce::Str
             } else {
                 const juce::ScopedLock sl(lock);
                 proj = std::move(*holder);
+                spectra.clear();
                 selected = proj->hdr.nItem > 0 ? 0 : -1;
                 projectFile = f;
                 dirty = false;
@@ -273,6 +276,7 @@ void Session::newProject() {
         playPos = 0;
         loopA = 0;
         loopB = 0;
+        spectra.clear();
     }
     sendChangeMessage();
 }
@@ -349,6 +353,7 @@ void Session::removeItem(int itemIndex) {
     {
         const juce::ScopedLock sl(lock);
         const int n = proj->hdr.nItem;
+        spectra.erase(proj->items[itemIndex].get());
         for (int k = itemIndex; k < n; ++k)   // 번호가 바뀌는 아이템의 엔진은 닫는다
             if (auto* it = proj->items[k].get(); it && it->engine) { W4VS_CloseWaveFile(it->engine); it->engine = nullptr; }
         for (int k = itemIndex; k + 1 < n; ++k) {
@@ -367,6 +372,273 @@ void Session::removeItem(int itemIndex) {
     reopenEngines();
 }
 
+// ---- 원본 트랙·아이템 메뉴 -----------------------------------------------------------
+juce::String Session::duplicateItem(int itemIndex) {
+    auto* src = item(itemIndex);
+    if (!src || busy.isNotEmpty()) return T("복사할 아이템이 없습니다");
+    std::unique_ptr<vslib::Item> copy;
+    {
+        const juce::ScopedLock sl(lock);
+        if (proj->hdr.nItem >= vslib::kMaxItems) return T("아이템을 더 넣을 수 없습니다");
+        vslib::CopyItem(copy, *src);
+        int track = 0;
+        for (bool used = true; used && track < vslib::kMaxTracks;) {
+            used = false;
+            for (int k = 0; k < proj->hdr.nItem; ++k) if (proj->items[k] && proj->prjItems[k].track == track) { used = true; ++track; break; }
+        }
+        if (track >= vslib::kMaxTracks) return T("트랙을 더 만들 수 없습니다");
+        while (proj->hdr.nTrack <= track) vslib::AddTrack(*proj);
+        const auto& srcTrack = proj->tracks[proj->prjItems[itemIndex].track];
+        auto& tr = proj->tracks[track];
+        tr = srcTrack;
+        tr.solo = 0;
+        std::snprintf(tr.name, sizeof(tr.name), "%.50s copy", srcTrack.name);
+        vslib::PrjItem pi = proj->prjItems[itemIndex];
+        pi.track = track;
+        pi.selected = 0;
+        int id = 1;
+        for (bool used = true; used;) {
+            used = false;
+            for (int k = 0; k < proj->hdr.nItem; ++k) if (proj->prjItems[k].id == id) { used = true; ++id; break; }
+        }
+        pi.id = id;
+        const int idx = proj->hdr.nItem;
+        proj->prjItems[idx] = pi;
+        proj->items[idx] = std::move(copy);
+        proj->hdr.nItem = idx + 1;
+        selected = idx;
+        dirty = true;
+    }
+    sendChangeMessage();
+    reopenEngines();
+    return {};
+}
+
+juce::String Session::exportTrack(int track, const juce::File& f) {
+    pause();
+    const int total = totalSamples();
+    if (total <= 0) return T("내보낼 내용이 없습니다");
+    f.deleteFile();
+    std::unique_ptr<juce::AudioFormatWriter> w(juce::WavAudioFormat().createWriterFor(
+        new juce::FileOutputStream(f), sampleRate(), 2, 24, {}, 0));
+    if (!w) return T("파일을 만들 수 없습니다: ") + f.getFileName();
+    vslib::MixMode mm;
+    mm.mode = 3;
+    mm.track = track;
+    constexpr int kChunk = 8192;
+    std::vector<double> buf((size_t)kChunk * 2);
+    juce::AudioBuffer<float> out(2, kChunk);
+    for (int pos = 0; pos < total; pos += kChunk) {
+        const int n = juce::jmin(kChunk, total - pos);
+        std::fill(buf.begin(), buf.end(), 0.0);
+        {
+            const juce::ScopedLock sl(lock);
+            vslib::GetMixData(*proj, buf.data(), pos, n, mm);
+        }
+        for (int s = 0; s < n; ++s) {
+            out.setSample(0, s, (float)buf[(size_t)s * 2]);
+            out.setSample(1, s, (float)buf[(size_t)s * 2 + 1]);
+        }
+        w->writeFromAudioSampleBuffer(out, 0, n);
+    }
+    return {};
+}
+
+void Session::peakLevelAsync(std::function<void(double, int)> done) {
+    pause();
+    busy = T("최대 음량 확인 중");
+    sendChangeMessage();
+    auto alive_ = alive;
+    juce::Thread::launch([this, done, alive_] {
+        const int total = totalSamples();
+        double peak = 0.0;
+        int at = 0;
+        constexpr int kChunk = 8192;
+        std::vector<double> buf((size_t)kChunk * 2);
+        for (int pos = 0; pos < total && alive_->load(); pos += kChunk) {
+            const int n = juce::jmin(kChunk, total - pos);
+            std::fill(buf.begin(), buf.end(), 0.0);
+            {
+                const juce::ScopedLock sl(lock);
+                vslib::GetMixData(*proj, buf.data(), pos, n);
+            }
+            for (int s = 0; s < n * 2; ++s)
+                if (std::abs(buf[(size_t)s]) > peak) { peak = std::abs(buf[(size_t)s]); at = pos + s / 2; }
+        }
+        postBack(alive_, [this, done, peak, at] { busy.clear(); sendChangeMessage(); if (done) done(peak, at); });
+    });
+}
+
+void Session::replaceItem(int itemIndex, std::unique_ptr<vslib::Item> fresh) {
+    {
+        const juce::ScopedLock sl(lock);
+        auto& slot = proj->items[itemIndex];
+        if (slot && slot->engine) { W4VS_CloseWaveFile(slot->engine); slot->engine = nullptr; }
+        spectra.erase(slot.get());
+        slot = std::move(fresh);
+        undoStack.clear();
+        redoStack.clear();
+        dirty = true;
+    }
+    sendChangeMessage();
+    reopenEngines();
+}
+
+void Session::reloadItemAsync(int itemIndex, bool keepEdits, std::function<void(juce::String)> done) {
+    auto* old = item(itemIndex);
+    if (!old || busy.isNotEmpty()) return;
+    pause();
+    const std::string path = old->fileName;
+    const int fs = sampleRate();
+    busy = T("다시 불러오는 중 · ") + itemName(itemIndex);
+    sendChangeMessage();
+    auto alive_ = alive;
+    juce::Thread::launch([this, path, fs, itemIndex, keepEdits, done, alive_] {
+        std::unique_ptr<vslib::Project> tmp;
+        vslib::CreateProject(tmp);
+        tmp->hdr.sampFreq = fs;
+        int idx = -1;
+        const int r = vslib::AddItem(*tmp, path.c_str(), 0, 0.0, &idx);
+        auto holder = std::make_shared<std::unique_ptr<vslib::Project>>(std::move(tmp));
+        postBack(alive_, [this, r, idx, itemIndex, keepEdits, done, holder] {
+            busy.clear();
+            juce::String err;
+            auto* old = item(itemIndex);
+            if (r != vslib::kOk || idx < 0 || !old) {
+                err = T("원래 파일을 다시 읽지 못했습니다 (코드 ") + juce::String(r) + ")";
+            } else {
+                auto fresh = std::move((*holder)->items[(size_t)idx]);
+                if (keepEdits) {
+                    const juce::ScopedLock sl(lock);
+                    vslib::CopyItemEditPrm(*fresh, *old);
+                    fresh->notes = old->notes;
+                    fresh->hdr.nNote = old->hdr.nNote;
+                    fresh->labels = old->labels;
+                    fresh->hdr.nLabel = old->hdr.nLabel;
+                } else {
+                    fresh->hdr.synthMode = old->hdr.synthMode;
+                }
+                replaceItem(itemIndex, std::move(fresh));
+            }
+            sendChangeMessage();
+            if (done) done(err);
+        });
+    });
+}
+
+void Session::reanalyzePitchAsync(int itemIndex, int lowNote, int highNote, std::function<void(juce::String)> done) {
+    auto* old = item(itemIndex);
+    if (!old || busy.isNotEmpty()) return;
+    pause();
+    std::shared_ptr<vslib::Item> work;
+    {
+        const juce::ScopedLock sl(lock);
+        std::unique_ptr<vslib::Item> c;
+        vslib::CopyItem(c, *old);
+        work = std::move(c);
+    }
+    work->hdr.pitchLow = (uint16_t)juce::jlimit(0, 127, lowNote);
+    work->hdr.pitchWidth = (uint16_t)juce::jlimit(12, 127 - work->hdr.pitchLow, highNote - lowNote);
+    work->hdr.flags |= 2;   // 분석 파라미터 지정됨
+    busy = T("피치 다시 분석 중 · ") + itemName(itemIndex);
+    sendChangeMessage();
+    auto alive_ = alive;
+    juce::Thread::launch([this, work, itemIndex, done, alive_] {
+        const auto keep = work->ctrl;
+        const auto keepTime = work->time;
+        vslib::ana::AnalyzeItem(*work, work->hdr.analyzeMode, 0);
+        // 피치 말고 다른 편집 값은 그대로 (원본 재분석은 피치·유무성만 새로 잡는다)
+        for (size_t i = 0; i < work->ctrl.size() && i < keep.size(); ++i) {
+            auto& a = work->ctrl[i];
+            const auto& b = keep[i];
+            a.frm = b.frm; a.breathiness = b.breathiness; a.brightness = b.brightness; a.clearness = b.clearness;
+            a.dynEdit = b.dynEdit; a.vol = b.vol; a.pan = b.pan; a.heq = b.heq;
+        }
+        work->time = keepTime;
+        work->hdr.nTimeCtrl = (int32_t)keepTime.size();
+        vslib::UpdateRhythmTimeCtrl(*work);
+        postBack(alive_, [this, work, itemIndex, done] {
+            busy.clear();
+            if (item(itemIndex)) {
+                std::unique_ptr<vslib::Item> fresh;
+                vslib::CopyItem(fresh, *work);
+                fresh->wave = std::move(work->wave);
+                replaceItem(itemIndex, std::move(fresh));
+            }
+            sendChangeMessage();
+            if (done) done({});
+        });
+    });
+}
+
+// ---- 스펙트럼 (원본 175 InitItemSpcData(item, 24, 84, 5, 100) + AnalyzeItemSpc) -----------------
+// 원본 vslib 스펙트럼 분석은 이식하지 않았다. 같은 용도(편집 화면 뒤 음색 그림)로 단시간 푸리에 변환을 쓴다.
+void Session::analyzeSpectrumAsync(int itemIndex, std::function<void(juce::String)> done) {
+    auto* it = item(itemIndex);
+    if (!it || busy.isNotEmpty()) return;
+    if (it->wave.empty()) { if (done) done(T("원음 데이터가 없습니다")); return; }
+    const int fs = it->hdr.sampFreq, ps = it->hdr.ctrlPntPs > 0 ? it->hdr.ctrlPntPs : vslib::kFramesPerSecond;
+    const int frames = (int)it->ctrl.size();
+    auto mono = std::make_shared<std::vector<float>>(it->wave.size() / 2);
+    for (size_t i = 0; i < mono->size(); ++i) (*mono)[i] = (float)(0.5 * (it->wave[i * 2] + it->wave[i * 2 + 1]));
+    const vslib::Item* key = it;
+    busy = T("스펙트럼 분석 중 · ") + itemName(itemIndex);
+    sendChangeMessage();
+    auto alive_ = alive;
+    juce::Thread::launch([this, mono, fs, ps, frames, key, itemIndex, done, alive_] {
+        auto sp = std::make_shared<Spectrum>();
+        sp->frames = frames;
+        sp->mag.assign((size_t)frames * Spectrum::kBins, 0);
+        const int N = fs > 64000 ? 8192 : 4096;
+        vslib::BuiltinRealFft fft(N);
+        std::vector<double> win((size_t)N), buf((size_t)N), pw((size_t)N / 2 + 1);
+        double wsum = 0;
+        for (int i = 0; i < N; ++i) { win[(size_t)i] = 0.5 - 0.5 * std::cos(2.0 * juce::MathConstants<double>::pi * i / N); wsum += win[(size_t)i]; }
+        std::vector<double> kOf(Spectrum::kBins);
+        for (int b = 0; b < Spectrum::kBins; ++b)
+            kOf[(size_t)b] = 440.0 * std::pow(2.0, (Spectrum::kLo + b * Spectrum::kStep - 6900) / 1200.0) * N / fs;
+        const int total = (int)mono->size();
+        for (int f = 0; f < frames && alive_->load(); ++f) {
+            const int c = (int)((double)f * fs / ps + 0.5 * fs / ps);
+            for (int i = 0; i < N; ++i) {
+                const int k = c - N / 2 + i;
+                buf[(size_t)i] = (k >= 0 && k < total ? (*mono)[(size_t)k] : 0.0f) * win[(size_t)i];
+            }
+            fft.forward(buf);
+            pw[0] = buf[0] * buf[0];
+            pw[(size_t)N / 2] = buf[1] * buf[1];
+            for (int k = 1; k < N / 2; ++k) pw[(size_t)k] = buf[(size_t)k * 2] * buf[(size_t)k * 2] + buf[(size_t)k * 2 + 1] * buf[(size_t)k * 2 + 1];
+            uint8_t* row = sp->mag.data() + (size_t)f * Spectrum::kBins;
+            for (int b = 0; b < Spectrum::kBins; ++b) {
+                const double k = kOf[(size_t)b];
+                const int k0 = (int)k;
+                if (k0 + 1 >= N / 2) break;
+                const double t = k - k0;
+                const double p = pw[(size_t)k0] * (1 - t) + pw[(size_t)k0 + 1] * t;
+                const double amp = 2.0 * std::sqrt(p) / wsum;
+                const double dbv = 20.0 * std::log10(amp + 1e-12);
+                row[b] = (uint8_t)juce::jlimit(0, 255, (int)((dbv + 90.0) / 90.0 * 255.0));
+            }
+        }
+        postBack(alive_, [this, sp, key, itemIndex, done] {
+            busy.clear();
+            if (item(itemIndex) == key) spectra[key] = sp;
+            sendChangeMessage();
+            if (done) done({});
+        });
+    });
+}
+
+void Session::deleteSpectrum(int itemIndex) {
+    spectra.erase(item(itemIndex));
+    sendChangeMessage();
+}
+
+std::shared_ptr<Session::Spectrum> Session::spectrum(int itemIndex) const {
+    auto f = spectra.find(item(itemIndex));
+    return f == spectra.end() ? nullptr : f->second;
+}
+
 // ---- 재생 ------------------------------------------------------------------
 void Session::attachAudio() {
     resampler = std::make_unique<juce::ResamplingAudioSource>(this, false, 2);
@@ -380,10 +652,20 @@ void Session::updateRatio() {
     if (resampler && deviceRate > 0) resampler->setResamplingRatio(sampleRate() / deviceRate);
 }
 
+bool Session::itemRange(juce::int64& a, juce::int64& b) const {
+    auto* it = item(selected);
+    if (!it) return false;
+    a = (juce::int64)proj->prjItems[selected].offset;
+    b = a + it->editSample();
+    return b > a;
+}
+
 void Session::play() {
     const int total = totalSamples();
     if (total <= 0 || !resampler) return;
     if (playPos.load() >= total) playPos = 0;
+    juce::int64 ia, ib;
+    if (limitToItem.load() && itemRange(ia, ib) && (playPos.load() < ia || playPos.load() >= ib)) playPos = ia;
     updateRatio();
     playing = true;
     sendChangeMessage();
@@ -414,11 +696,27 @@ void Session::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
     juce::int64 stop = total;
     const juce::int64 la = loopA.load(), lb = loopB.load();
     if (lb > la && pos < lb) stop = juce::jmin<juce::int64>(stop, lb);
+    juce::int64 ia, ib;
+    if (limitToItem.load() && itemRange(ia, ib)) {
+        stop = juce::jmin<juce::int64>(stop, ib);
+        if (pos >= ib && !(lb > la)) { playing = false; return; }
+    }
     const int n = (int)juce::jmin<juce::int64>(info.numSamples, stop - pos);
-    if (n <= 0) { playPos = la; return; }
+    if (n <= 0) {
+        if (lb > la) playPos = la;
+        else playing = false;
+        return;
+    }
     mixBuf.assign((size_t)n * 2, 0.0);
-    vslib::GetMixData(*proj, mixBuf.data(), (int)pos, n);
-    if (metronome) vslib::AddMetronome(*proj, mixBuf.data(), (int)pos, n, 0, 0.3);
+    if (soloEdit.load() && item(selected)) {
+        vslib::MixMode mm;
+        mm.mode = 4;
+        mm.item = selected;
+        vslib::GetMixData(*proj, mixBuf.data(), (int)pos, n, mm);
+    } else {
+        vslib::GetMixData(*proj, mixBuf.data(), (int)pos, n);
+    }
+    if (metronome) vslib::AddMetronome(*proj, mixBuf.data(), (int)pos, n, metronomeType, metronomeVolume);
     auto* buf = info.buffer;
     for (int ch = 0; ch < juce::jmin(2, buf->getNumChannels()); ++ch) {
         float* d = buf->getWritePointer(ch, info.startSample);
@@ -469,7 +767,7 @@ void Session::pushUndo(int itemIndex) {
     // 메모리 한도 약 300 MB (긴 음원은 단계 수가 줄어든다), 최대 100단계
     size_t bytes = 0;
     for (const auto& u : undoStack) bytes += u.ctrl.size() * sizeof(vslib::CtrlPnt);
-    while (undoStack.size() > 1 && (undoStack.size() > 100 || bytes > ((size_t)300 << 20))) {
+    while (undoStack.size() > 1 && (undoStack.size() > juce::jmax<size_t>(1, undoLimit) || bytes > ((size_t)300 << 20))) {
         bytes -= undoStack.front().ctrl.size() * sizeof(vslib::CtrlPnt);
         undoStack.erase(undoStack.begin());
     }

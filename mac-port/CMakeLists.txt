@@ -90,6 +90,7 @@ if(VSM_BUILD_APP)
     target_sources(VocalShifterMac PRIVATE
         app/Main.cpp
         app/MainComponent.cpp
+        app/AppMenu.cpp
         app/EditOps.cpp
         app/PitchEditor.cpp
         app/Session.cpp

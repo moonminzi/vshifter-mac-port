@@ -27,6 +27,9 @@ const int kMean[12]  = {0, 17, -7, 10, -14, 3, -20, -3, 14, -10, 7, -17};   // v
 
 int mod12(int v) { return ((v % 12) + 12) % 12; }
 
+// 사용자 정의 음률 (음률 4) [관찰] cf0101 의 _GetPrjItemUserTune 표. run/prepare 가 Context 에서 넣는다
+const int8_t* gUserTune = nullptr;
+
 bool inScale(int note, int key) {                 // cf0097
     if (key == 0) return true;
     return kMajor[mod12(note - (key - 1))] != 0;
@@ -39,6 +42,7 @@ double noteCent(int note, double fA4, int key, int tune) {   // cf0101
         const int k = key - 1;
         const int* t = tune == 1 ? kJust : tune == 2 ? kPyth : tune == 3 ? kMean : nullptr;
         if (t) off = t[mod12(note - k)] - t[mod12(9 - k)];
+        else if (tune == 4 && gUserTune) off = gUserTune[mod12(note - k)] - gUserTune[mod12(9 - k)];
     }
     return note * 100.0 + a + off;
 }
@@ -85,6 +89,12 @@ const char* kKeys37 = "-\nC/Am\nDb/Bbm\nD/Bm\nEb/Cm\nE/C#m\nF/Dm\nGb/Ebm\nG/Em\n
                       "\nC\nDb\nD\nEb\nE\nF\nGb\nG\nAb\nA\nBb\nB"
                       "\nAm\nBbm\nBm\nCm\nC#m\nDm\nEbm\nEm\nFm\nF#m\nGm\nG#m";
 // 아이템 설정의 키 목록 [관찰] f0319: 1..12 장조, 13..24 단조 (keyType = 1)
+// 아이템 설정의 기준 음 (원본 baseNote: 기준 음=주파수 로 A4 를 정한다). C3..B5, 21 = A4
+const char* kBaseNotes = "C3\nC#3\nD3\nD#3\nE3\nF3\nF#3\nG3\nG#3\nA3\nA#3\nB3"
+                         "\nC4\nC#4\nD4\nD#4\nE4\nF4\nF#4\nG4\nG#4\nA4\nA#4\nB4"
+                         "\nC5\nC#5\nD5\nD#5\nE5\nF5\nF#5\nG5\nG#5\nA5\nA#5\nB5";
+// 원본 아이템 설정 창의 "일괄 변경" 체크 상자
+const char* kApplyTo = "이 아이템\n모든 아이템";
 const char* kKeyItem = "-\nC\nDb\nD\nEb\nE\nF\nGb\nG\nAb\nA\nBb\nB"
                        "\nAm\nBbm\nBm\nCm\nC#m\nDm\nEbm\nEm\nFm\nF#m\nGm\nG#m";
 
@@ -255,8 +265,10 @@ std::map<int, Command>& table() {
         add(C(168, "아이템 설정...", "아이템 설정",
               {P("키", "", Type::Combo, 0, kKeyItem),
                P("음률", "", Type::Combo, 0, "평균율\n순정률\n피타고라스 음률\n중전음률\n사용자 정의"),
-               P("사용자 정의 음률", "C..B cent, 쉼표로", Type::Text, 0), P("기준 주파수 A4", "Hz (220~880)", Type::Float, 440.0),
-               P("소절 오프셋", "", Type::Time, 0), P("타임 스트레치", "배 (0.01~100)", Type::Float, 1.0)}, false));
+               P("사용자 정의 음률", "C..B cent, 쉼표로", Type::Text, 0),
+               P("기준 음", "", Type::Combo, 21, kBaseNotes), P("기준 주파수", "Hz", Type::Float, 440.0),
+               P("소절 오프셋", "", Type::Time, 0), P("타임 스트레치", "배 (0.01~100)", Type::Float, 1.0),
+               P("적용 대상", "키·음률·기준 주파수", Type::Combo, 0, kApplyTo)}, false));
         {
             const char* bands[15] = {"25", "40", "63", "100", "160", "250", "400", "630", "1.0k", "1.6k", "2.5k", "4.0k", "6.3k", "10k", "16k"};
             std::vector<Param> e1, e2, h;
@@ -265,6 +277,7 @@ std::map<int, Command>& table() {
                 e2.push_back(P((std::string(bands[i]) + " Hz").c_str(), "dB", Type::Float, 0.0));
                 h.push_back(P((std::to_string(i + 1) + " 배음").c_str(), "dB", Type::Float, 0.0));
             }
+            for (auto* v : {&e1, &e2, &h}) v->push_back(P("적용 대상", "", Type::Combo, 0, kApplyTo));
             add(C(169, "아이템 EQ1 (밝기)...", "아이템 EQ1 설정 (-24~24 dB)", e1, false));
             add(C(1690, "아이템 EQ2 (명료도)...", "아이템 EQ2 설정 (-24~24 dB)", e2, false));
             add(C(170, "아이템 HEQ...", "아이템 HEQ 설정 (-96~96 dB)", h, false));
@@ -552,6 +565,7 @@ int detectKey(const Context& c) {
 }
 
 juce::String run(int id, Context& c, const std::vector<double>& val) {
+    gUserTune = c.userTune;
     if (!c.proj || c.item < 0 || !c.proj->items[c.item]) return juce::String::fromUTF8("아이템이 없습니다.");
     Item& it = *c.proj->items[c.item];
     Command* cmd = find(id);
@@ -1477,9 +1491,27 @@ juce::String run(int id, Context& c, const std::vector<double>& val) {
         juce::StringArray ut;
         ut.addTokens(cmd->params[2].text, ",", "");
         for (int i = 0; i < 12; ++i) pi.userTune[i] = (int8_t)limitI(i < ut.size() ? ut[i].trim().getIntValue() : 0, -128, 127);
-        pi.freqA4 = limitF(v(3), 220.0, 880.0);
-        pi.measOffset = parseTime(cmd->params[4].text);
-        const double want = limitF(v(5), 0.01, 100.0);
+        // 기준 음=주파수 → A4 (기준 음과 A4 사이는 고른 음률로 계산한다, cf0101)
+        pi.baseNote = (uint16_t)(48 + limitI((int)v(3), 0, 35));
+        pi.baseFreq = limitF(v(4), 20.0, 4000.0);
+        pi.baseType = 3;   // 원본 창 값
+        {
+            const int8_t* saveUt = gUserTune;
+            gUserTune = pi.userTune;
+            const double off = noteCent(69, 440.0, pi.key, pi.tune) - noteCent(pi.baseNote, 440.0, pi.key, pi.tune);
+            gUserTune = saveUt;
+            pi.freqA4 = limitF(pi.baseFreq * std::pow(2.0, off / 1200.0), 220.0, 880.0);
+        }
+        pi.measOffset = parseTime(cmd->params[5].text);
+        if ((int)v(7) == 1)
+            for (int k = 0; k < c.proj->hdr.nItem; ++k) {
+                if (k == c.item || !c.proj->items[k]) continue;
+                auto& q = c.proj->prjItems[k];
+                q.key = pi.key; q.keyType = pi.keyType; q.tune = pi.tune;
+                std::memcpy(q.userTune, pi.userTune, sizeof(q.userTune));
+                q.baseNote = pi.baseNote; q.baseFreq = pi.baseFreq; q.baseType = pi.baseType; q.freqA4 = pi.freqA4;
+            }
+        const double want = limitF(v(6), 0.01, 100.0);
         const int nt = (int)it.time.size();
         if (nt >= 2 && it.time[(size_t)nt - 1].org > 0) {
             const double cur = it.time[(size_t)nt - 1].edt / it.time[(size_t)nt - 1].org;
@@ -1500,6 +1532,12 @@ juce::String run(int id, Context& c, const std::vector<double>& val) {
             const double x = v((size_t)i) * 10.0;
             curve[i] = (int16_t)limitI((int)(x >= 0 ? x + 0.5 : x - 0.5), -lim, lim);
         }
+        if ((int)v(15) == 1)
+            for (int k = 0; k < c.proj->hdr.nItem; ++k) {
+                if (k == c.item || !c.proj->items[k]) continue;
+                auto& h = c.proj->items[k]->hdr;
+                std::memcpy(id == 169 ? h.brightCurve : id == 1690 ? h.clearCurve : h.heqCurve, curve, sizeof(int16_t) * 15);
+            }
         break;
     }
     // ---------------------------------------------------------------- 분석 171~174
@@ -1606,6 +1644,7 @@ juce::String run(int id, Context& c, const std::vector<double>& val) {
 
 // ---- 기본값 채우기 ------------------------------------------------------------------------
 void prepare(int id, const Context& c) {
+    gUserTune = c.userTune;
     Command* cmd = find(id);
     if (!cmd || !c.proj || c.item < 0 || !c.proj->items[c.item]) return;
     const Item& it = *c.proj->items[c.item];
@@ -1640,10 +1679,17 @@ void prepare(int id, const Context& c) {
         juce::StringArray ut;
         for (int i = 0; i < 12; ++i) ut.add(juce::String((int)pi.userTune[i]));
         cmd->params[2].text = ut.joinIntoString(",");
-        cmd->params[3].value = pi.freqA4 > 0 ? pi.freqA4 : 440.0;
-        cmd->params[4].text = formatTime(pi.measOffset);
+        if (pi.baseType != 0 && pi.baseFreq > 0 && pi.baseNote >= 48 && pi.baseNote <= 83) {
+            cmd->params[3].value = pi.baseNote - 48;
+            cmd->params[4].value = pi.baseFreq;
+        } else {
+            cmd->params[3].value = 21;
+            cmd->params[4].value = pi.freqA4 > 0 ? pi.freqA4 : 440.0;
+        }
+        cmd->params[5].text = formatTime(pi.measOffset);
+        cmd->params[7].value = 0;
         const int nt = (int)it.time.size();
-        cmd->params[5].value = nt >= 2 && it.time[(size_t)nt - 1].org > 0 ? it.time[(size_t)nt - 1].edt / it.time[(size_t)nt - 1].org : 1.0;
+        cmd->params[6].value = nt >= 2 && it.time[(size_t)nt - 1].org > 0 ? it.time[(size_t)nt - 1].edt / it.time[(size_t)nt - 1].org : 1.0;
         break;
     }
     case 169:
@@ -1651,6 +1697,7 @@ void prepare(int id, const Context& c) {
     case 170: {
         const int16_t* curve = id == 169 ? it.hdr.brightCurve : id == 1690 ? it.hdr.clearCurve : it.hdr.heqCurve;
         for (int i = 0; i < 15; ++i) cmd->params[(size_t)i].value = 0.1 * curve[i];
+        cmd->params[15].value = 0;
         break;
     }
     default: break;

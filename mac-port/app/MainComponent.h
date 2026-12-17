@@ -9,6 +9,7 @@
 
 class MainComponent : public juce::Component,
                       public juce::FileDragAndDropTarget,
+                      public juce::MenuBarModel,
                       private juce::ChangeListener,
                       private juce::Timer {
 public:
@@ -30,6 +31,11 @@ public:
     void fileDragEnter(const juce::StringArray&, int, int) override { dragOver = true; repaint(); }
     void fileDragExit(const juce::StringArray&) override { dragOver = false; repaint(); }
     void filesDropped(const juce::StringArray&, int, int) override;
+
+    // 원본 주 창 메뉴 (파일·편집·보기·재생·프로젝트·트랙·아이템·옵션·도움말). AppMenu.cpp
+    juce::StringArray getMenuBarNames() override;
+    juce::PopupMenu getMenuForIndex(int index, const juce::String& name) override;
+    void menuItemSelected(int id, int) override;
 
 private:
     class TrackRow;
@@ -56,6 +62,24 @@ private:
     void applyCommandResult(int id, editops::Context& c);
     void showCommandResult(int id, const editops::Context& c);
     editops::Context makeEditContext();
+    // AppMenu.cpp
+    void runAppCommand(int id);
+    void loadSettings();
+    void saveSettings();
+    void confirmDiscard(std::function<void()> then);
+    void openProjectFile(const juce::File& f);
+    void exportMixAndOpen();
+    void saveScreenshot();
+    void showProjectSettings();
+    void showTrackSettings();
+    void exportSelectedTrack();
+    void exportByTrack();
+    void checkPeakLevel();
+    void showReanalyzeDialog();
+    void showPreferences();
+    void showShortcuts();
+    void showAbout();
+    void showMenuPopup();
     juce::Rectangle<int> contentArea() const;
     juce::Rectangle<int> composerArea() const;
     std::vector<juce::Rectangle<int>> suggestionCards() const;
@@ -78,6 +102,11 @@ private:
     float spin = 0.0f;
     std::unique_ptr<juce::FileChooser> chooser;
     std::unique_ptr<juce::AlertWindow> editDialog;
+    std::unique_ptr<juce::PropertiesFile> settings;
+    juce::RecentlyOpenedFilesList recent;
+    juce::File lastProjectFile;
+    juce::TextButton menuButton;   // 맥이 아닌 곳: 메뉴를 한 버튼에
+    bool macMenu = false;
 
     static constexpr int kSidebarW = 260, kTopH = 56;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)
