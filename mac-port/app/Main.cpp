@@ -80,9 +80,16 @@ public:
         double maxDiff = 0;
         const size_t m = juce::jmin(got.size(), ref.size());
         for (size_t k = 0; k < m; ++k) maxDiff = juce::jmax(maxDiff, std::abs((double)got[k] - (double)(float)juce::jlimit(-1.0, 1.0, ref[k])));
+        // WORLD(엔진) 모드는 무성음에 난수 잡음을 써서 렌더할 때마다 값이 달라진다 → 차이 대신 샘플 간 튐을 비교
+        double jumpRef = 0, jumpGot = 0;
+        for (size_t k = 2; k < ref.size(); k += 2) jumpRef = juce::jmax(jumpRef, std::abs(ref[k] - ref[k - 2]));
+        for (size_t k = 2; k < got.size(); k += 2) jumpGot = juce::jmax(jumpGot, std::abs((double)got[k] - (double)got[k - 2]));
+        const bool engine = !vslib::IsBuiltinSynthMode(mode);
+        std::printf("maxJump ref=%.4f play=%.4f\n", jumpRef, jumpGot);
         std::printf("playtest mode=%d blk=%d startDelayBlocks=%d frames=%d/%d underrunBlocks=%d underrunFrames=%lld maxDiff=%.3g\n",
                     mode, blk, startBlocks, (int)(got.size() / 2), total, underrunBlocks, (long long)underrunFrames, maxDiff);
-        return underrunBlocks == 0 && got.size() == ref.size() && maxDiff == 0 ? 0 : 1;
+        const bool same = engine ? jumpGot <= jumpRef * 1.5 + 0.02 : maxDiff == 0;
+        return underrunBlocks == 0 && got.size() == ref.size() && same ? 0 : 1;
     }
 
     static int snapshot(const juce::StringArray& args, int si) {
