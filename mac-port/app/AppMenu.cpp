@@ -21,7 +21,7 @@ enum Cmd {
     kTrackSettings = 10090, kExportTrack, kExportByTrack, kDeleteTrack,
     kNextItem = 10101, kPrevItem, kDuplicate, kDeleteItem, kReloadDiscard, kReloadKeep, kReanalyze, kAnalyzeSpc,
     kDeleteSpc,
-    kPreferences = 10110, kAudioSettings, kShortcuts,
+    kPreferences = 10110, kAudioSettings, kShortcuts, kAdvanced, kColours, kShortcutEdit, kScrollSettings, kVolumeControl,
     kAbout = 10120,
     kRecentBase = 10900,
 };
@@ -82,6 +82,7 @@ void MainComponent::loadSettings() {
     v.showSpectrum = b("showSpectrum", v.showSpectrum);
     v.semitoneDraw = b("semitoneDraw", v.semitoneDraw);
     v.stabilize = juce::jlimit(0, 5, settings->getIntValue("stabilize", 0));
+    loadMoreSettings();
 }
 
 void MainComponent::saveSettings() {
@@ -106,6 +107,7 @@ void MainComponent::saveSettings() {
     settings->setValue("showSpectrum", v.showSpectrum);
     settings->setValue("semitoneDraw", v.semitoneDraw);
     settings->setValue("stabilize", v.stabilize);
+    saveMoreSettings();
     settings->saveIfNeeded();
 }
 
@@ -167,6 +169,9 @@ juce::PopupMenu MainComponent::getMenuForIndex(int index, const juce::String&) {
         break;
     }
     case 2: {   // 보기 (원본 49~57·61/62, 편집 창 129~167)
+        addTimelineItems(m, 2);
+        m.addSeparator();
+        m.addSectionHeader(T("편집 화면"));
         m.addItem(item(kZoomIn, T("가로 확대"), has, false, "+"));
         m.addItem(item(kZoomOut, T("가로 축소"), has, false, "-"));
         m.addItem(item(kPitchIn, T("세로 확대"), has, false, "Shift++"));
@@ -191,6 +196,7 @@ juce::PopupMenu MainComponent::getMenuForIndex(int index, const juce::String&) {
         lay.addItem(item(kLayerNotes, T("겹친 아이템의 노트"), v.layers, v.layerNotes));
         lay.addItem(item(kLayerOriginal, T("겹친 아이템의 원래 피치"), v.layers, v.layerOriginal));
         m.addSubMenu(T("레이어"), lay);
+        addTimelineItems(m, 4);
         juce::PopupMenu spc;
         const bool hasSpc = has && s.spectrum(s.selected) != nullptr;
         spc.addItem(item(kShowSpectrum, T("스펙트럼 표시"), true, v.showSpectrum));
@@ -204,6 +210,7 @@ juce::PopupMenu MainComponent::getMenuForIndex(int index, const juce::String&) {
     case 3: {   // 재생 (원본 42~48·58/59, 편집 창 160/161, 반복 구간)
         m.addItem(item(kPlay, s.isPlaying() ? T("정지") : T("재생"), s.totalSamples() > 0, false, T("Space")));
         m.addItem(item(kRewind, T("처음으로"), s.totalSamples() > 0, false, "Home"));
+        addTimelineItems(m, 3);
         m.addSeparator();
         m.addItem(item(kSolo, T("편집 중인 아이템만 재생 (솔로)"), true, s.soloEdit.load()));
         m.addItem(item(kLimitItem, T("아이템 구간 안에서만 재생"), true, s.limitToItem.load()));
@@ -218,14 +225,16 @@ juce::PopupMenu MainComponent::getMenuForIndex(int index, const juce::String&) {
         m.addItem(item(kPeak, T("최대 음량 확인"), any && idle));
         break;
     case 5:   // 트랙 (원본 86~96)
-        m.addItem(item(kTrackSettings, T("트랙 설정…"), has && idle));
+        addTimelineItems(m, 0);
+        m.addItem(item(kTrackSettings, T("트랙 설정…"), (has || !timeline.trackSelection().empty()) && idle));
         m.addSeparator();
         m.addItem(item(kExportTrack, T("선택한 트랙 내보내기…"), has && idle));
         m.addItem(item(kExportByTrack, T("트랙별로 내보내기…"), any && idle));
-        m.addSeparator();
-        m.addItem(item(kDeleteTrack, T("트랙 삭제"), has && idle));
         break;
     case 6: {   // 아이템 (원본 99~116, 편집 창 168~202·175/176)
+        addTimelineItems(m, 1);
+        m.addSeparator();
+        m.addSectionHeader(T("편집 중인 아이템"));
         m.addItem(item(kPrevItem, T("이전 아이템 선택"), s.numItems() > 1, false, cmdKey("[")));
         m.addItem(item(kNextItem, T("다음 아이템 선택"), s.numItems() > 1, false, cmdKey("]")));
         m.addSeparator();
@@ -251,8 +260,13 @@ juce::PopupMenu MainComponent::getMenuForIndex(int index, const juce::String&) {
     }
     case 7:   // 옵션 (원본 27~33)
         m.addItem(item(kPreferences, T("환경 설정…"), true, false, cmdKey(",")));
+        m.addItem(item(kAdvanced, T("확장 설정…")));
+        m.addItem(item(kColours, T("색 설정…")));
+        m.addItem(item(kShortcutEdit, T("단축키 설정…")));
+        m.addItem(item(kScrollSettings, T("스크롤 설정…")));
+        m.addSeparator();
         m.addItem(item(kAudioSettings, T("오디오 설정…")));
-        m.addItem(item(kShortcuts, T("단축키 목록")));
+        m.addItem(item(kVolumeControl, T("시스템 볼륨 조절 열기")));
         break;
     case 8:   // 도움말 (원본 34/36)
         m.addItem(item(kShortcuts, T("단축키 목록")));
@@ -266,6 +280,7 @@ juce::PopupMenu MainComponent::getMenuForIndex(int index, const juce::String&) {
 void MainComponent::menuItemSelected(int id, int) {
     if (id <= 0) return;
     if (id < 10000) { runEditCommand(id); return; }
+    if (id >= 10340 && id < 10600) { runTimelineCommand(id); return; }
     runAppCommand(id);
 }
 
@@ -400,6 +415,11 @@ void MainComponent::runAppCommand(int id) {
     case kPreferences: showPreferences(); break;
     case kAudioSettings: showAudioSettings(); break;
     case kShortcuts: showShortcuts(); break;
+    case kAdvanced: showAdvancedSettings(); break;
+    case kColours: showColourSettings(); break;
+    case kShortcutEdit: showShortcutEditor(); break;
+    case kScrollSettings: showScrollSettings(); break;
+    case kVolumeControl: openVolumeControl(); break;
     case kAbout: showAbout(); break;
     default: break;
     }
@@ -499,9 +519,11 @@ void MainComponent::checkPeakLevel() {   // 원본 26 최대 음량 확인
 }
 
 void MainComponent::showTrackSettings() {   // 원본 93
-    auto* tr = s.trackOf(s.selected);
+    const auto tsel = timeline.trackSelection();
+    vslib::Track* tr = !tsel.empty() && tsel.front() < s.numTracks() ? &s.project().tracks[tsel.front()] : s.trackOf(s.selected);
     if (!tr) return;
-    editDialog = std::make_unique<juce::AlertWindow>(T("트랙 설정"), s.itemName(s.selected), juce::MessageBoxIconType::NoIcon, this);
+    editDialog = std::make_unique<juce::AlertWindow>(T("트랙 설정"), juce::String::fromUTF8(tr->name, (int)strnlen(tr->name, sizeof(tr->name))),
+                                                     juce::MessageBoxIconType::NoIcon, this);
     editDialog->addTextEditor("name", juce::String::fromUTF8(tr->name, (int)strnlen(tr->name, sizeof(tr->name))), T("이름"));
     editDialog->addTextEditor("vol", juce::String(toDb(tr->volume), 1), T("볼륨 (dB)"));
     editDialog->addTextEditor("pan", juce::String(juce::roundToInt(tr->pan * 100.0)), T("팬 (-100 왼쪽 .. 100 오른쪽)"));
@@ -514,9 +536,9 @@ void MainComponent::showTrackSettings() {   // 원본 93
     editDialog->getComboBoxComponent("inv")->setSelectedItemIndex(tr->invPhase ? 1 : 0, juce::dontSendNotification);
     editDialog->addButton(T("확인"), 1, juce::KeyPress(juce::KeyPress::returnKey));
     editDialog->addButton(T("취소"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
-    const int idx = s.selected;
-    editDialog->enterModalState(true, juce::ModalCallbackFunction::create([this, idx](int r) {
-        if (r != 1 || !editDialog || !s.trackOf(idx)) { editDialog.reset(); return; }
+    const int tIdx = (int)(tr - &s.project().tracks[0]);
+    editDialog->enterModalState(true, juce::ModalCallbackFunction::create([this, tIdx](int r) {
+        if (r != 1 || !editDialog || tIdx >= s.numTracks()) { editDialog.reset(); return; }
         const auto name = editDialog->getTextEditorContents("name").toStdString();
         const double vol = juce::jlimit(0.0, 4.0, fromDb(editDialog->getTextEditorContents("vol").getDoubleValue()));
         const double pan = juce::jlimit(-1.0, 1.0, editDialog->getTextEditorContents("pan").getDoubleValue() / 100.0);
@@ -526,7 +548,7 @@ void MainComponent::showTrackSettings() {   // 원본 93
         editDialog.reset();
         {
             const juce::ScopedLock sl(s.lock);
-            auto* tr = s.trackOf(idx);
+            auto* tr = &s.project().tracks[tIdx];
             std::memset(tr->name, 0, sizeof(tr->name));
             std::memcpy(tr->name, name.data(), juce::jmin(name.size(), sizeof(tr->name) - 1));
             tr->volume = vol;
@@ -615,27 +637,6 @@ void MainComponent::showReanalyzeDialog() {   // 원본 114: 피치 탐색 범�
 }
 
 // ---- 옵션·도움말 ---------------------------------------------------------------------
-void MainComponent::showPreferences() {
-    editDialog = std::make_unique<juce::AlertWindow>(T("환경 설정"), juce::String(), juce::MessageBoxIconType::NoIcon, this);
-    editDialog->addTextEditor("undo", juce::String((int)s.undoLimit), T("되돌리기 단계 수 (10~1000)"));
-    editDialog->addComboBox("mtype", {T("사인파"), T("톱니파"), T("임펄스")}, T("메트로놈 소리"));
-    editDialog->getComboBoxComponent("mtype")->setSelectedItemIndex(s.metronomeType, juce::dontSendNotification);
-    editDialog->addTextEditor("mvol", juce::String(juce::roundToInt(s.metronomeVolume * 100.0)), T("메트로놈 음량 (%)"));
-    editDialog->addComboBox("scroll", {T("끔"), T("켬")}, T("재생 중 자동 스크롤"));
-    editDialog->getComboBoxComponent("scroll")->setSelectedItemIndex(pitch.view.autoScroll ? 1 : 0, juce::dontSendNotification);
-    editDialog->addButton(T("확인"), 1, juce::KeyPress(juce::KeyPress::returnKey));
-    editDialog->addButton(T("취소"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
-    editDialog->enterModalState(true, juce::ModalCallbackFunction::create([this](int r) {
-        if (r != 1 || !editDialog) { editDialog.reset(); return; }
-        s.undoLimit = (size_t)juce::jlimit(10, 1000, editDialog->getTextEditorContents("undo").getIntValue());
-        s.metronomeType = juce::jlimit(0, 2, editDialog->getComboBoxComponent("mtype")->getSelectedItemIndex());
-        s.metronomeVolume = juce::jlimit(0.0, 1.0, editDialog->getTextEditorContents("mvol").getDoubleValue() / 100.0);
-        pitch.view.autoScroll = editDialog->getComboBoxComponent("scroll")->getSelectedItemIndex() == 1;
-        editDialog.reset();
-        saveSettings();
-    }), false);
-}
-
 void MainComponent::showShortcuts() {
     juce::String t;
     t << T("Space  재생 / 정지\nHome  처음으로\n")

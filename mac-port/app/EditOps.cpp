@@ -1915,4 +1915,34 @@ juce::String exportPitchCsv(const vslib::Project& p) {
     return out;
 }
 
+double clipboardLength() {
+    const auto& cb = clipboard();
+    return cb.empty() ? 0.0 : cb.back().t;
+}
+
+bool clipboardValue(int mode, double relSec, double& value, bool& voiced) {
+    const auto& cb = clipboard();
+    if (cb.empty() || relSec < 0.0 || relSec > cb.back().t + 0.01) return false;
+    size_t k = 0;
+    while (k + 1 < cb.size() && cb[k].t < relSec) ++k;
+    const Clip& q = cb[k];
+    voiced = q.fix == 0;
+    switch (mode) {
+    case 0: value = q.pit; break;
+    case 1: value = q.frm; break;
+    case 2: value = q.vol; break;
+    case 3: value = q.pan; break;
+    case 4: value = q.dyn; break;
+    case 6: value = q.pitOrg; break;
+    case 7: value = q.bre; break;
+    case 8: value = q.bri; break;
+    case 9: value = q.clr; break;
+    case 10: value = q.heq; break;
+    case 11: value = q.fix; voiced = true; break;
+    default: return false;
+    }
+    if (mode != 0 && mode != 1 && mode != 6) voiced = true;
+    return true;
+}
+
 } // namespace editops

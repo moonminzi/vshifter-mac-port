@@ -6,6 +6,8 @@
 #include "PitchEditor.h"
 #include "Session.h"
 #include "Theme.h"
+#include "TimelineView.h"
+#include <map>
 
 class MainComponent : public juce::Component,
                       public juce::FileDragAndDropTarget,
@@ -80,6 +82,27 @@ private:
     void showShortcuts();
     void showAbout();
     void showMenuPopup();
+    void showAdvancedSettings();     // 원본 28
+    void showColourSettings();       // 원본 30
+    void showShortcutEditor();       // 원본 31
+    void showScrollSettings();       // 원본 32
+    void openVolumeControl();        // 원본 33
+    void applyViewSettings();
+    void loadMoreSettings();
+    void saveMoreSettings();
+    // 타임라인·편집 탭 (MainTimeline.cpp)
+    void setupTimeline();
+    void openTab(int itemIndex);
+    void closeTabs(int command, int tab);   // 117 이 탭 118 다른 탭 119 왼쪽 120 오른쪽 121 모두
+    void selectTab(int tab);
+    void syncTabs();
+    int itemOfId(int id) const;
+    int currentTab() const;
+    void showTimelineMenu(juce::Point<int> screen, int item, int track);
+    void runTimelineCommand(int id);
+    void seekBy(double seconds);
+    bool runShortcut(const juce::KeyPress& k);
+    void addTimelineItems(juce::PopupMenu& m, int part);   // 0 트랙 1 아이템 2 보기 3 재생 4 편집 창 보기
     juce::Rectangle<int> contentArea() const;
     juce::Rectangle<int> composerArea() const;
     std::vector<juce::Rectangle<int>> suggestionCards() const;
@@ -87,6 +110,18 @@ private:
     ui::LookAndFeel laf;
     Session s;
     PitchEditor pitch{s};
+    TimelineView timeline{s};
+    EditTabBar tabBar;
+    std::vector<int> tabIds;          // 열린 편집 탭 (PrjItem.id)
+    int timelineH = 220, timelineHDown = 220;
+    bool showTimeline = true, syncScroll = true;
+    int lastNumItems = 0;
+    int seekMs = 3000;                // 원본 설정: 시크 시간
+    int lastPitchW = 0;
+    std::map<int, juce::KeyPress> shortcuts;   // 원본 31: 명령 번호 → 단축키 (사용자 설정)
+    juce::String backgroundFile;
+    bool clearPit = true;
+    bool relativePaths = false;       // 확장 설정: 오디오 경로를 상대 경로로             // 원본 설정 [편집]: *PIT 를 고치면 PIT 도 초기화
     std::unique_ptr<Sidebar> sidebar;
     std::unique_ptr<Composer> composer;
 

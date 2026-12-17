@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "Session.h"
 
 #include <cstring>
@@ -126,20 +127,28 @@ juce::String Session::insertItem(std::unique_ptr<vslib::Project> tmp, const juce
                juce::String(proj->hdr.sampFreq) + " Hz)";
     const int idx = proj->hdr.nItem;
     if (idx >= vslib::kMaxItems) return T("아이템을 더 넣을 수 없습니다");
-    int track = 0;   // 아무 아이템도 쓰지 않는 첫 트랙
+    int track = 0;   // 아무 아이템도 쓰지 않는 첫 트랙 (타임라인에서 고른 트랙이 있으면 그 트랙)
+    const bool targeted = addTrackTarget >= 0 && addTrackTarget < proj->hdr.nTrack;
+    if (targeted) track = addTrackTarget;
+    else
     for (bool used = true; used && track < vslib::kMaxTracks;) {
         used = false;
         for (int k = 0; k < proj->hdr.nItem; ++k) if (proj->items[k] && proj->prjItems[k].track == track) { used = true; ++track; break; }
     }
     if (track >= vslib::kMaxTracks) return T("트랙을 더 만들 수 없습니다");
+    const bool fresh = track >= proj->hdr.nTrack;
     while (proj->hdr.nTrack <= track) vslib::AddTrack(*proj);
-    proj->tracks[track].mute = 0;
-    proj->tracks[track].solo = 0;
-    proj->tracks[track].volume = 1.0;
-    proj->tracks[track].pan = 0.0;
+    if (fresh) {
+        proj->tracks[track].mute = 0;
+        proj->tracks[track].solo = 0;
+        proj->tracks[track].volume = 1.0;
+        proj->tracks[track].pan = 0.0;
+    }
     vslib::PrjItem pi = tmp->prjItems[0];
     pi.track = track;
-    pi.offset = 0.0;
+    pi.offset = targeted ? juce::jmax(0.0, std::round(addOffsetTarget)) : 0.0;
+    addTrackTarget = -1;
+    addOffsetTarget = 0.0;
     pi.selected = 0;
     int id = 1;
     for (bool used = true; used;) {   // 원본 AddPrjItemInit: 빈 번호
@@ -150,8 +159,15 @@ juce::String Session::insertItem(std::unique_ptr<vslib::Project> tmp, const juce
     proj->prjItems[idx] = pi;
     proj->items[idx] = std::move(tmp->items[0]);
     proj->hdr.nItem = idx + 1;
-    std::snprintf(proj->tracks[track].name, sizeof(proj->tracks[track].name), "%s",
-                  source.getFileNameWithoutExtension().toRawUTF8());
+    bool nameIt = !targeted;
+    if (targeted) {   // 기본 이름(TrackNNN)인 빈 트랙이면 파일 이름으로
+        int users = 0;
+        for (int k = 0; k < idx; ++k) if (proj->prjItems[k].track == track) ++users;
+        nameIt = users == 0 && juce::String(proj->tracks[track].name).startsWith("Track");
+    }
+    if (nameIt)
+        std::snprintf(proj->tracks[track].name, sizeof(proj->tracks[track].name), "%s",
+                      source.getFileNameWithoutExtension().toRawUTF8());
     selected = idx;
     dirty = true;
     return {};
@@ -270,6 +286,7 @@ void Session::newProject() {
     {
         const juce::ScopedLock sl(lock);
         vslib::CreateProject(proj);
+        while (proj->hdr.nTrack < juce::jlimit(1, 64, initialTracks)) vslib::AddTrack(*proj);
         selected = -1;
         projectFile = juce::File();
         dirty = false;
@@ -372,6 +389,236 @@ void Session::removeItem(int itemIndex) {
     }
     sendChangeMessage();
     reopenEngines();
+}
+
+// ---- 타임라인 ---------------------------------------------------------------------
+int Session::freeItemId() const {
+    int id = 1;
+    for (bool used = true; used;) {
+        used = false;
+        for (int k = 0; k < proj->hdr.nItem; ++k) if (proj->prjItems[k].id == id) { used = true; ++id; break; }
+    }
+    return id;
+}
+
+void Session::closeEnginesFrom(int itemIndex) {
+    for (int k = juce::jmax(0, itemIndex); k < proj->hdr.nItem; ++k)
+        if (auto* it = proj->items[k].get(); it && it->engine) { W4VS_CloseWaveFile(it->engine); it->engine = nullptr; }
+}
+
+double Session::itemEnd(int i) const {
+    auto* it = item(i);
+    return it ? proj->prjItems[i].offset + it->editSample() : 0.0;
+}
+
+int Session::addTrack() {
+    int t = -1;
+    {
+        const juce::ScopedLock sl(lock);
+        if (vslib::AddTrack(*proj) != vslib::kOk) return -1;
+        t = proj->hdr.nTrack - 1;
+        dirty = true;
+    }
+    sendChangeMessage();
+    return t;
+}
+
+void Session::moveItems(const std::vector<int>& items, double delta, int deltaTrack) {
+    if (items.empty()) return;
+    {
+        const juce::ScopedLock sl(lock);
+        // 맨 앞 아이템이 0 앞으로, 트랙이 0 앞으로 나가지 않게 함께 막는다
+        for (int i : items) if (item(i)) {
+            delta = juce::jmax(delta, -proj->prjItems[i].offset);
+            deltaTrack = juce::jmax(deltaTrack, -proj->prjItems[i].track);
+            deltaTrack = juce::jmin(deltaTrack, vslib::kMaxTracks - 1 - proj->prjItems[i].track);
+        }
+        for (int i : items) if (item(i)) {
+            auto& pi = proj->prjItems[i];
+            pi.offset = std::round(pi.offset + delta);
+            pi.track += deltaTrack;
+            while (proj->hdr.nTrack <= pi.track) vslib::AddTrack(*proj);
+        }
+        dirty = true;
+    }
+    sendChangeMessage();
+}
+
+void Session::placeItem(int i, int track, double offset) {
+    if (!item(i)) return;
+    {
+        const juce::ScopedLock sl(lock);
+        track = juce::jlimit(0, vslib::kMaxTracks - 1, track);
+        while (proj->hdr.nTrack <= track) vslib::AddTrack(*proj);
+        proj->prjItems[i].track = track;
+        proj->prjItems[i].offset = juce::jmax(0.0, std::round(offset));
+        dirty = true;
+    }
+    sendChangeMessage();
+}
+
+void Session::removeItems(std::vector<int> items) {
+    std::sort(items.begin(), items.end());
+    items.erase(std::unique(items.begin(), items.end()), items.end());
+    if (items.empty() || busy.isNotEmpty()) return;
+    pause();
+    {
+        const juce::ScopedLock sl(lock);
+        closeEnginesFrom(items.front());
+        int w = items.front();
+        const int n = proj->hdr.nItem;
+        for (int r = items.front(); r < n; ++r) {
+            if (std::binary_search(items.begin(), items.end(), r)) {
+                spectra.erase(proj->items[r].get());
+                proj->items[r].reset();
+                continue;
+            }
+            if (w != r) { proj->prjItems[w] = proj->prjItems[r]; proj->items[w] = std::move(proj->items[r]); }
+            ++w;
+        }
+        for (int k = w; k < n; ++k) { proj->prjItems[k] = vslib::PrjItem{}; proj->items[k].reset(); }
+        proj->hdr.nItem = w;
+        dirty = true;
+        undoStack.clear();
+        redoStack.clear();
+        if (selected >= proj->hdr.nItem) selected = proj->hdr.nItem - 1;
+    }
+    sendChangeMessage();
+    reopenEngines();
+}
+
+void Session::removeTracks(std::vector<int> tracks) {
+    std::sort(tracks.begin(), tracks.end());
+    tracks.erase(std::unique(tracks.begin(), tracks.end()), tracks.end());
+    if (tracks.empty() || busy.isNotEmpty()) return;
+    std::vector<int> doomed;
+    for (int i = 0; i < numItems(); ++i)
+        if (std::binary_search(tracks.begin(), tracks.end(), proj->prjItems[i].track)) doomed.push_back(i);
+    removeItems(doomed);
+    {
+        const juce::ScopedLock sl(lock);
+        std::vector<int> newIndex((size_t)proj->hdr.nTrack, -1);
+        int w = 0;
+        for (int r = 0; r < proj->hdr.nTrack; ++r) {
+            if (std::binary_search(tracks.begin(), tracks.end(), r)) continue;
+            proj->tracks[w] = proj->tracks[r];
+            newIndex[(size_t)r] = w++;
+        }
+        for (int k = w; k < proj->hdr.nTrack; ++k) proj->tracks[k] = vslib::Track{};
+        proj->hdr.nTrack = w;
+        if (w == 0) vslib::AddTrack(*proj);
+        for (int i = 0; i < proj->hdr.nItem; ++i) proj->prjItems[i].track = juce::jmax(0, newIndex[(size_t)proj->prjItems[i].track]);
+        dirty = true;
+    }
+    sendChangeMessage();
+}
+
+void Session::copyItems(const std::vector<int>& items) {
+    const juce::ScopedLock sl(lock);
+    clip.clear();
+    clipTracks.clear();
+    clipIsTracks = false;
+    double minOff = 1e300;
+    int minTrack = 1 << 30;
+    for (int i : items) if (item(i)) { minOff = juce::jmin(minOff, proj->prjItems[i].offset); minTrack = juce::jmin(minTrack, proj->prjItems[i].track); }
+    for (int i : items) {
+        if (!item(i)) continue;
+        ClipItem c;
+        vslib::CopyItem(c.item, *proj->items[i]);
+        c.pi = proj->prjItems[i];
+        c.relTrack = c.pi.track - minTrack;
+        c.relOffset = c.pi.offset - minOff;
+        clip.push_back(std::move(c));
+    }
+}
+
+void Session::copyTracks(const std::vector<int>& tracks) {
+    const juce::ScopedLock sl(lock);
+    clip.clear();
+    clipTracks.clear();
+    clipIsTracks = true;
+    auto sorted = tracks;
+    std::sort(sorted.begin(), sorted.end());
+    for (size_t k = 0; k < sorted.size(); ++k) {
+        const int t = sorted[k];
+        if (t < 0 || t >= proj->hdr.nTrack) continue;
+        const int rel = (int)clipTracks.size();
+        clipTracks.push_back(proj->tracks[t]);
+        for (int i = 0; i < proj->hdr.nItem; ++i) {
+            if (!item(i) || proj->prjItems[i].track != t) continue;
+            ClipItem c;
+            vslib::CopyItem(c.item, *proj->items[i]);
+            c.pi = proj->prjItems[i];
+            c.relTrack = rel;
+            c.relOffset = c.pi.offset;
+            clip.push_back(std::move(c));
+        }
+    }
+}
+
+juce::String Session::pasteItems(int track, double offset) {
+    if (clip.empty() || clipIsTracks) return T("붙여넣을 아이템이 없습니다");
+    if (busy.isNotEmpty()) return {};
+    {
+        const juce::ScopedLock sl(lock);
+        if (proj->hdr.nItem + (int)clip.size() > vslib::kMaxItems) return T("아이템을 더 넣을 수 없습니다");
+        track = juce::jmax(0, track);
+        int first = -1;
+        for (auto& c : clip) {
+            const int t = track + c.relTrack;
+            if (t >= vslib::kMaxTracks) return T("트랙을 더 만들 수 없습니다");
+            while (proj->hdr.nTrack <= t) vslib::AddTrack(*proj);
+            std::unique_ptr<vslib::Item> copy;
+            vslib::CopyItem(copy, *c.item);
+            vslib::PrjItem pi = c.pi;
+            pi.track = t;
+            pi.offset = std::round(juce::jmax(0.0, offset) + c.relOffset);
+            pi.selected = 0;
+            pi.id = freeItemId();
+            const int idx = proj->hdr.nItem;
+            proj->prjItems[idx] = pi;
+            proj->items[idx] = std::move(copy);
+            proj->hdr.nItem = idx + 1;
+            if (first < 0) first = idx;
+        }
+        selected = first;
+        dirty = true;
+    }
+    sendChangeMessage();
+    reopenEngines();
+    return {};
+}
+
+juce::String Session::pasteTracks() {
+    if (clipTracks.empty() || !clipIsTracks) return T("붙여넣을 트랙이 없습니다");
+    if (busy.isNotEmpty()) return {};
+    {
+        const juce::ScopedLock sl(lock);
+        if (proj->hdr.nTrack + (int)clipTracks.size() > vslib::kMaxTracks) return T("트랙을 더 만들 수 없습니다");
+        if (proj->hdr.nItem + (int)clip.size() > vslib::kMaxItems) return T("아이템을 더 넣을 수 없습니다");
+        const int base = proj->hdr.nTrack;
+        for (const auto& tr : clipTracks) {
+            vslib::AddTrack(*proj);
+            proj->tracks[proj->hdr.nTrack - 1] = tr;
+            proj->tracks[proj->hdr.nTrack - 1].solo = 0;
+        }
+        for (auto& c : clip) {
+            std::unique_ptr<vslib::Item> copy;
+            vslib::CopyItem(copy, *c.item);
+            vslib::PrjItem pi = c.pi;
+            pi.track = base + c.relTrack;
+            pi.selected = 0;
+            pi.id = freeItemId();
+            const int idx = proj->hdr.nItem;
+            proj->prjItems[idx] = pi;
+            proj->items[idx] = std::move(copy);
+            proj->hdr.nItem = idx + 1;
+        }
+        dirty = true;
+    }
+    sendChangeMessage();
+    reopenEngines();
+    return {};
 }
 
 // ---- 원본 트랙·아이템 메뉴 -----------------------------------------------------------

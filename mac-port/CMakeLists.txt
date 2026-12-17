@@ -5,7 +5,7 @@ if(APPLE)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "")
 endif()
 
-project(VocalShifterMac VERSION 0.1.0 LANGUAGES C CXX)
+project(VocalShifterMac VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -96,6 +96,9 @@ if(VSM_BUILD_APP)
         app/Main.cpp
         app/MainComponent.cpp
         app/AppMenu.cpp
+        app/MainTimeline.cpp
+        app/MainSettings.cpp
+        app/TimelineView.cpp
         app/EditOps.cpp
         app/PitchEditor.cpp
         app/Session.cpp

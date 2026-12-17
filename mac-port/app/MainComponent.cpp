@@ -489,6 +489,7 @@ MainComponent::MainComponent(bool withAudio) {
     addAndMakeVisible(saveButton);
     addAndMakeVisible(exportButton);
 
+    setupTimeline();
     pitch.onEdited = [this] { refresh(); };
     pitch.onLabelDoubleClick = [this](int) { runEditCommand(290); };   // 라벨 두 번 누르기 = 라벨 편집
     s.addChangeListener(this);
@@ -526,10 +527,15 @@ MainComponent::~MainComponent() {
 }
 
 void MainComponent::refresh() {
-    const bool has = s.item(s.selected) != nullptr;
-    if (!has && s.numItems() > 0) s.selected = 0;
+    syncTabs();
     pitch.setItem(s.selected);
+    const bool wasVisible = pitch.isVisible(), tlWas = timeline.isVisible();
     pitch.setVisible(s.item(s.selected) != nullptr);
+    timeline.setVisible(s.numItems() > 0 && showTimeline);
+    tabBar.setVisible(s.numItems() > 0 && !tabIds.empty());
+    if (wasVisible != pitch.isVisible() || tlWas != timeline.isVisible()) resized();
+    timeline.repaint();
+    tabBar.repaint();
     if (auto* it = s.item(s.selected)) synthBox.setSelectedId(it->hdr.synthMode + 1, juce::dontSendNotification);
     synthBox.setVisible(s.item(s.selected) != nullptr);
     paramBox.setVisible(s.item(s.selected) != nullptr);
@@ -601,7 +607,7 @@ void MainComponent::paint(juce::Graphics& g) {
     if (titleR - titleX > 40)
         g.drawText(title, juce::Rectangle<int>(titleX, top.getY(), titleR - titleX, kTopH), juce::Justification::centredLeft, true);
 
-    if (s.item(s.selected) == nullptr) {
+    if (s.numItems() == 0) {
         // 첫 화면
         g.setColour(col::text);
         g.setFont(font(30.0f, true));
@@ -634,19 +640,21 @@ void MainComponent::paint(juce::Graphics& g) {
             g.setFont(font(12.5f));
             g.drawFittedText(T(subs[k]), a.toNearestInt(), juce::Justification::topLeft, 2);
         }
-    } else {
-        // 편집 화면 둘레
-        const auto pr = pitch.getBounds().toFloat().expanded(0.5f);
-        g.setColour(col::border);
-        g.drawRoundedRectangle(pr, 14.0f, 1.0f);
+    } else if (!pitch.isVisible()) {
+        auto hint = juce::Rectangle<int>(timeline.getX(), timeline.getBottom() + 8, timeline.getWidth(), 24);
+        if (!showTimeline) hint = c.withSizeKeepingCentre(c.getWidth(), 30);
+        g.setColour(col::faint);
+        g.setFont(font(13.0f));
+        g.drawText(T("타임라인에서 아이템을 두 번 누르면 편집 탭이 열립니다"), hint, juce::Justification::centred, false);
     }
 }
 
 void MainComponent::paintOverChildren(juce::Graphics& g) {
     auto c = contentArea();
     // 편집 화면 모서리를 둥글게 (바탕색으로 덮기)
-    if (pitch.isVisible()) {
-        const auto pr = pitch.getBounds().toFloat();
+    for (auto* comp : {(juce::Component*)&pitch, (juce::Component*)&timeline}) {
+        if (!comp->isVisible()) continue;
+        const auto pr = comp->getBounds().toFloat();
         juce::Path mask;
         mask.addRectangle(pr.expanded(2));
         mask.setUsingNonZeroWinding(false);
@@ -727,12 +735,20 @@ void MainComponent::resized() {
     top.removeFromRight(6);
     metroButton.setBounds(top.removeFromRight(86));
     composer->setBounds(composerArea());
-    pitch.setBounds(r.withTrimmedLeft(16).withTrimmedRight(16).withTrimmedBottom(112));
-    if (pitch.isVisible()) pitch.fitView();
+    auto area = r.withTrimmedLeft(16).withTrimmedRight(16).withTrimmedBottom(112);
+    if (s.numItems() > 0 && showTimeline) {
+        const bool editorOpen = s.item(s.selected) != nullptr;
+        const int h = editorOpen ? juce::jlimit(90, juce::jmax(90, area.getHeight() - 200), timelineH) : area.getHeight();
+        timeline.setBounds(area.removeFromTop(h));
+        area.removeFromTop(4);
+    }
+    if (!tabIds.empty()) tabBar.setBounds(area.removeFromTop(30));
+    pitch.setBounds(area);
+    if (pitch.isVisible() && pitch.getWidth() != lastPitchW) { lastPitchW = pitch.getWidth(); pitch.fitView(); }
 }
 
 void MainComponent::mouseUp(const juce::MouseEvent& e) {
-    if (s.item(s.selected) != nullptr) return;
+    if (s.numItems() > 0) return;
     const auto cards = suggestionCards();
     const auto p = e.getEventRelativeTo(this).getPosition();
     if (cards[0].contains(p)) addAudio();
@@ -742,6 +758,10 @@ void MainComponent::mouseUp(const juce::MouseEvent& e) {
 
 bool MainComponent::keyPressed(const juce::KeyPress& k) {
     const auto mods = k.getModifiers();
+    if (runShortcut(k)) return true;
+    if (!mods.isAnyModifierKeyDown() && k.getKeyCode() == juce::KeyPress::leftKey) { seekBy(-seekMs / 1000.0); return true; }
+    if (!mods.isAnyModifierKeyDown() && k.getKeyCode() == juce::KeyPress::rightKey) { seekBy(seekMs / 1000.0); return true; }
+    if (k.getKeyCode() == juce::KeyPress::endKey) { s.seek(s.totalSamples()); return true; }
     if (k.getKeyCode() == juce::KeyPress::spaceKey) { s.togglePlay(); return true; }
     if (k.getKeyCode() == juce::KeyPress::homeKey) { s.seek(0); return true; }
     if (mods.isCommandDown()) {
@@ -773,9 +793,18 @@ bool MainComponent::isInterestedInFileDrag(const juce::StringArray& files) {
     return false;
 }
 
-void MainComponent::filesDropped(const juce::StringArray& files, int, int) {
+void MainComponent::filesDropped(const juce::StringArray& files, int x, int y) {
     dragOver = false;
     repaint();
+    if (timeline.isVisible() && (x != 0 || y != 0)) {   // 타임라인 위에 놓으면 그 트랙·시각에
+        int track = 0;
+        double sample = 0.0;
+        if (timeline.dropTarget(timeline.getLocalPoint(this, juce::Point<int>(x, y)), track, sample)) {
+            if (track >= s.numTracks()) track = s.addTrack();
+            s.addTrackTarget = track;
+            s.addOffsetTarget = sample;
+        }
+    }
     for (const auto& f : files) {
         const juce::File file(f);
         if (file.hasFileExtension("vshp")) { s.openProjectAsync(file, [this](juce::String e) { if (e.isNotEmpty()) showError(e); }); return; }
@@ -804,6 +833,7 @@ void MainComponent::addAudio() {
                              juce::StringArray paths;
                              for (const auto& f : fc.getResults()) paths.add(f.getFullPathName());
                              if (!paths.isEmpty()) filesDropped(paths, 0, 0);
+                             else { s.addTrackTarget = -1; s.addOffsetTarget = 0.0; }
                          });
 }
 
@@ -820,6 +850,11 @@ void MainComponent::openProject() {
 
 void MainComponent::save(bool as) {
     if (s.numItems() == 0 || s.busy.isNotEmpty()) return;
+    {   // 확장 설정: 오디오 파일 경로를 상대 경로로 저장 (원본 hdr.flags bit0)
+        const juce::ScopedLock sl(s.lock);
+        auto& fl = s.project().hdr.flags;
+        fl = relativePaths ? (fl | 1) : (fl & ~1);
+    }
     if (!as && s.projectFile != juce::File()) {
         if (auto e = s.saveProject(s.projectFile); e.isNotEmpty()) showError(e);
         return;
@@ -909,6 +944,7 @@ editops::Context MainComponent::makeEditContext() {
     c.n = juce::jmax(0, b - a);
     c.hasSel = pitch.hasSelection();
     c.playSample = (double)s.position();
+    c.clearPit = clearPit;
     if (s.item(s.selected)) {
         const auto& pi = s.project().prjItems[s.selected];
         c.key = juce::jlimit(0, 12, (int)pi.key);

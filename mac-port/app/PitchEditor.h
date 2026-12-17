@@ -25,6 +25,29 @@ public:
         bool showSpectrum = true;    // 175 분석 결과
         bool semitoneDraw = false;   // 139 반음 단위로 그리기
         int stabilize = 0;           // 151~156 펜 안정화 0..5
+        bool layerWave = false;      // 141 겹친 아이템의 파형
+        bool layerLabels = false;    // 144 겹친 아이템의 라벨
+        bool popup = false;          // 145 커서 위치 값 팝업
+        bool showClipboard = false;  // 146 선택 구간에 클립보드 데이터
+        // 원본 설정 창 [표시]·[편집]
+        int scaleFormat = 0;         // 음계 표시 형식 0 A4  1 라4  2 hiA
+        int pitGrid = 0;             // PIT 격자 0 0cent  1 노트 도구일 때만 ±50cent  2 ±50cent
+        bool notesAllTools = true;   // 노트 도구가 아닐 때도 노트 표시
+        float lineWidth = 1.9f;      // 그래프 선 굵기
+        int autoScrollMode = 0;      // 0 한 페이지씩  1 한 소절씩  2 항상 가운데
+        int redrawHz = 30;           // 화면 갱신 빈도
+        bool tiltWheel = true;       // 가로 휠(틸트) 사용
+        // 스크롤 설정 (원본 CMD_SCROLL_SETTING): [휠/틸트][가로 스크롤, 가로 확대, 세로 스크롤, 세로 확대] = 보조키 (1 Alt 2 Ctrl/⌘ 4 Shift)
+        int wheelMods[2][4] = {{4, 2, 0, 1}, {0, 6, 7, 7}};
+        // 그래프 색 (원본 v713: 편집 전 PIT, 편집 후 PIT, FRM, VOL, PAN, 편집 전 DYN, 편집 후 DYN, TIME, PIT 해석값, BRE, EQ1, EQ2, HEQ, 재생 위치)
+        juce::Colour colours[14];
+        // 확장 설정 [표시]
+        bool showItemInfo = false;   // 아이템 정보를 화면 안에
+        juce::Image background;      // 배경 그림
+        int backgroundAlpha = 20;    // 0..100 %
+        int backgroundPos = 0;       // 0 맞춤 1 왼위 2 위 3 오른위 4 오른 5 오른아래 6 아래 7 왼아래 8 왼 9 가운데
+        View();
+        static juce::Colour defaultColour(int i);
     };
     View view;
     enum class Param { Pitch, Voicing, Formant, Dynamics, Volume, Pan, Breath, Bright, Clear, Count };
@@ -54,6 +77,10 @@ public:
     void zoomPitchBy(double factor);    // 132/133
     void oneSamplePerPixel();           // 131
     std::function<void(int labelIndex)> onLabelDoubleClick;   // 라벨을 두 번 누르면 (원본 290 라벨 편집)
+    std::function<void(double frameLeftProjectSample)> onScrolled;   // 162 동기 스크롤
+    void scrollToProjectSample(double sample);                         // 프로젝트 시각이 왼쪽 끝에 오도록
+    static juce::String noteLabel(int midi, int format);             // 음계 표시 형식
+    void setRedrawRate(int hz) { view.redrawHz = hz; startTimerHz(juce::jlimit(5, 60, hz)); }
     void nudgeSelection(int direction, bool fine);   // ↑↓: 피치는 반음(fine: 10 cent), 그 밖은 step
     void transposeSelection(int cents);
     void resetSelection();     // 지금 편집 대상만 원래대로
@@ -116,6 +143,13 @@ private:
     void paintKeys(juce::Graphics&, juce::Rectangle<float>);
     void paintSpectrum(juce::Graphics&, juce::Rectangle<float>);
     void paintLayers(juce::Graphics&, juce::Rectangle<float>);
+    void paintClipboard(juce::Graphics&, juce::Rectangle<float>);
+    void paintPopup(juce::Graphics&, juce::Rectangle<float>);
+    void paintBackground(juce::Graphics&, juce::Rectangle<float>);
+    juce::Colour editColour() const;
+    juce::Colour origColour() const;
+    int editMode() const;   // EditOps Context::mode 번호
+    double lastScrollReport = -1.0;
     double toNorm(double v) const;      // 편집 값 → 0..1 (아래 → 위). 로그 축이면 dB
     double fromNorm(double n) const;
     double frameToProject(int itemIdx, double frame) const;   // 원음 프레임 → 프로젝트 샘플

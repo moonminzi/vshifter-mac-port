@@ -2,6 +2,7 @@
 
 #include <cstring>
 #include "Theme.h"
+#include "EditOps.h"
 
 #include <cmath>
 
@@ -31,12 +32,96 @@ const PitchEditor::ParamInfo kInfo[] = {
 };
 } // namespace
 
+juce::Colour PitchEditor::View::defaultColour(int i) {
+    static const juce::uint32 c[14] = {
+        0x42ffffff,  // 편집 전 PIT
+        0xff7aa2ff,  // 편집 후 PIT (accent)
+        0xffc792ea,  // FRM
+        0xff7fd88f,  // VOL
+        0xffffcb6b,  // PAN
+        0x42ffffff,  // 편집 전 DYN
+        0xffff8a65,  // 편집 후 DYN
+        0xff89ddff,  // TIME
+        0x66ffffff,  // PIT 해석값
+        0xff80cbc4,  // BRE
+        0xfff78c6c,  // EQ1
+        0xffb2ccd6,  // EQ2
+        0xffd4bfff,  // HEQ
+        0xd9ffffff,  // 재생 위치
+    };
+    return juce::Colour(c[juce::jlimit(0, 13, i)]);
+}
+
+PitchEditor::View::View() {
+    for (int i = 0; i < 14; ++i) colours[i] = defaultColour(i);
+}
+
+juce::String PitchEditor::noteLabel(int midi, int format) {
+    static const char* en[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    static const char* ko[12] = {"도", "도#", "레", "레#", "미", "파", "파#", "솔", "솔#", "라", "라#", "시"};
+    const int pc = ((midi % 12) + 12) % 12;
+    const int oct = (midi >= 0 ? midi / 12 : (midi - 11) / 12) - 1;
+    if (format == 1) return juce::String::fromUTF8(ko[pc]) + juce::String(oct);
+    if (format == 2) {   // 일본 노래방 표기: hiA = A4, mid2 = C4~G#4, mid1 = C3~B3, low = C2~B2
+        juce::String pre;
+        if (midi >= 69) { for (int k = (midi - 69) / 12 + 1; k > 0; --k) pre << "hi"; }
+        else if (midi >= 60) pre = "mid2";
+        else if (midi >= 48) pre = "mid1";
+        else if (midi >= 36) pre = "low";
+        else { for (int k = (35 - midi) / 12 + 2; k > 0; --k) pre << "low"; }
+        return pre + en[pc];
+    }
+    return juce::String(en[pc]) + juce::String(oct);
+}
+
+int PitchEditor::editMode() const {
+    switch (param) {
+    case Param::Pitch: return 0;
+    case Param::Formant: return 1;
+    case Param::Volume: return 2;
+    case Param::Pan: return 3;
+    case Param::Dynamics: return 4;
+    case Param::Breath: return 7;
+    case Param::Bright: return 8;
+    case Param::Clear: return 9;
+    case Param::Voicing: return 11;
+    default: return 0;
+    }
+}
+
+juce::Colour PitchEditor::editColour() const {
+    switch (param) {
+    case Param::Formant: return view.colours[2];
+    case Param::Volume: return view.colours[3];
+    case Param::Pan: return view.colours[4];
+    case Param::Dynamics: return view.colours[6];
+    case Param::Breath: return view.colours[9];
+    case Param::Bright: return view.colours[10];
+    case Param::Clear: return view.colours[11];
+    default: return view.colours[1];
+    }
+}
+
+juce::Colour PitchEditor::origColour() const {
+    return param == Param::Dynamics ? view.colours[5] : view.colours[0];
+}
+
+void PitchEditor::scrollToProjectSample(double sample) {
+    if (!cur()) return;
+    const double f = projectToFrame(item, sample);
+    if (f < 0) return;
+    frameLeft = f;
+    clampView();
+    lastScrollReport = frameLeft;   // 되돌려 알리지 않는다
+    repaint();
+}
+
 const PitchEditor::ParamInfo& PitchEditor::info(Param p) { return kInfo[juce::jlimit(0, (int)Param::Count - 1, (int)p)]; }
 
 PitchEditor::PitchEditor(Session& session) : s(session) {
     setWantsKeyboardFocus(true);
     updateCursor();
-    startTimerHz(30);
+    startTimerHz(view.redrawHz);
 }
 
 PitchEditor::~PitchEditor() { stopTimer(); }
@@ -197,13 +282,28 @@ void PitchEditor::seekToFrame(double f) {
 
 void PitchEditor::timerCallback() {
     const double pf = playFrame();
-    if (s.isPlaying() && view.autoScroll) {
+    if (s.isPlaying() && view.autoScroll && pf >= 0) {
         const auto p = plot();
         const float x = xOf(pf);
-        if (pf >= 0 && (x > p.getRight() - 40 || x < p.getX())) {   // 재생 위치를 따라 페이지 넘김
-            frameLeft = pf - 40.0 / pxPerFrame;
+        if (view.autoScrollMode == 2) {   // 항상 가운데
+            frameLeft = pf - p.getWidth() * 0.5 / pxPerFrame;
+            clampView();
+        } else if (x > p.getRight() - 40 || x < p.getX()) {
+            double to = pf - 40.0 / pxPerFrame;   // 한 페이지씩
+            if (view.autoScrollMode == 1 && s.tempo() > 0 && cur()) {   // 한 소절씩: 소절 머리를 왼쪽 끝에
+                const double bar = s.sampleRate() * 60.0 / s.tempo() * juce::jmax(1, (int)s.project().hdr.beatNum);
+                const double ps = frameToProject(item, pf);
+                const double head = std::floor(ps / bar) * bar;
+                const double hf = projectToFrame(item, head);
+                if (hf >= 0) to = hf;
+            }
+            frameLeft = to;
             clampView();
         }
+    }
+    if (onScrolled && cur() && std::abs(frameLeft - lastScrollReport) > 1e-6) {
+        lastScrollReport = frameLeft;
+        onScrolled(frameToProject(item, juce::jmax(0.0, frameLeft)));
     }
     if (pf != lastPlayFrame || s.isPlaying()) { lastPlayFrame = pf; repaint(); }
 }
@@ -278,6 +378,7 @@ void PitchEditor::paint(juce::Graphics& g) {
         {
             juce::Graphics::ScopedSaveState ss(g);
             g.reduceClipRegion(p.toNearestInt());
+            if (view.background.isValid()) paintBackground(g, p);
             if (isPitch() && view.showSpectrum) paintSpectrum(g, p);
             paintWave(g, p);
             if (isPitch() && view.layers) paintLayers(g, p);
@@ -290,11 +391,12 @@ void PitchEditor::paint(juce::Graphics& g) {
                 g.drawVerticalLine((int)x1, p.getY(), p.getBottom());
             }
             if (isPitch()) {
-                paintNotes(g, p);
+                if (view.notesAllTools || tool == Tool::Note) paintNotes(g, p);
                 paintCurves(g, p, 1.0f);
             } else {
                 paintValueCurve(g, p);
             }
+            if (view.showClipboard && hasSelection()) paintClipboard(g, p);
             if (hover.x >= p.getX() && hover.y >= p.getY() && drag == Drag::None) {
                 g.setColour(juce::Colours::white.withAlpha(0.06f));
                 g.drawHorizontalLine((int)hover.y, p.getX(), p.getRight());
@@ -302,8 +404,23 @@ void PitchEditor::paint(juce::Graphics& g) {
             const double pf = playFrame();
             if (pf >= 0) {
                 const float x = xOf(pf);
-                g.setColour(juce::Colours::white.withAlpha(0.85f));
+                g.setColour(view.colours[13]);
                 g.fillRect(juce::Rectangle<float>(x - 0.75f, p.getY(), 1.5f, p.getHeight()));
+            }
+            if (view.popup && drag != Drag::Pan && p.contains(hover)) paintPopup(g, p);
+            if (view.showItemInfo) {
+                const auto& pi = s.project().prjItems[item];
+                const double fs = juce::jmax(1, it->hdr.sampFreq);
+                juce::String info;
+                info << s.itemName(item) << "   " << it->hdr.sampFreq << " Hz   "
+                     << juce::String(it->editSample() / fs, 2) << " s   A4 " << juce::String(pi.freqA4 > 0 ? pi.freqA4 : 440.0, 1) << " Hz   "
+                     << T("노트 ") << it->hdr.nNote << T("  라벨 ") << it->hdr.nLabel;
+                g.setFont(mono(11.0f));
+                g.setColour(juce::Colours::black.withAlpha(0.45f));
+                const auto box = juce::Rectangle<float>(p.getX() + 8, p.getY() + 6, (float)g.getCurrentFont().getStringWidth(info) + 16.0f, 20.0f);
+                g.fillRoundedRectangle(box, 5.0f);
+                g.setColour(col::muted);
+                g.drawText(info, box, juce::Justification::centred, false);
             }
         }
         paintRuler(g, {p.getX(), 0, p.getWidth(), kRulerH});
@@ -341,6 +458,12 @@ void PitchEditor::paintGrid(juce::Graphics& g, juce::Rectangle<float> p) {
         if (((m % 12) + 12) % 12 == 0) {
             g.setColour(juce::Colours::white.withAlpha(0.07f));
             g.drawHorizontalLine((int)y1, p.getX(), p.getRight());
+        }
+        // 원본 설정 "PIT 격자": 반음 가운데(0 cent) 또는 경계(±50 cent)에 선
+        if (pxPerCent * 100.0 >= 8.0) {
+            const bool half = view.pitGrid == 2 || (view.pitGrid == 1 && tool == Tool::Note);
+            g.setColour(juce::Colours::white.withAlpha(0.035f));
+            g.drawHorizontalLine((int)(half ? y1 : yOf(m * 100.0)), p.getX(), p.getRight());
         }
     }
     auto* it = cur();
@@ -516,7 +639,7 @@ void PitchEditor::paintKeys(juce::Graphics& g, juce::Rectangle<float> r) {
         if (((m % 12) + 12) % 12 == 0 || rowH >= 15.0f) {
             const bool c = ((m % 12) + 12) % 12 == 0;
             g.setColour(c ? col::muted : col::faint);
-            g.drawText(view.showFreq ? hzText(m * 100.0) : noteName(m), juce::Rectangle<float>(r.getX() + 4, y - 8, r.getWidth() - 8, 16),
+            g.drawText(view.showFreq ? hzText(m * 100.0) : noteLabel(m, view.scaleFormat), juce::Rectangle<float>(r.getX() + 4, y - 8, r.getWidth() - 8, 16),
                        juce::Justification::centredRight, false);
         }
     }
@@ -529,7 +652,7 @@ void PitchEditor::paintKeys(juce::Graphics& g, juce::Rectangle<float> r) {
         g.fillRoundedRectangle(pill, 6.0f);
         g.setColour(col::text);
         g.setFont(font(11.0f, true));
-        g.drawText(view.showFreq ? hzText(c) : noteName(m) + (off == 0 ? juce::String() : (off > 0 ? "+" : "") + juce::String(off)),
+        g.drawText(view.showFreq ? hzText(c) : noteLabel(m, view.scaleFormat) + (off == 0 ? juce::String() : (off > 0 ? "+" : "") + juce::String(off)),
                    pill, juce::Justification::centred, false);
     }
 }
@@ -643,6 +766,48 @@ void PitchEditor::paintLayers(juce::Graphics& g, juce::Rectangle<float> p) {
         }
         g.setColour(tint.withAlpha(0.45f));
         g.strokePath(build(false), juce::PathStrokeType(1.4f));
+        if (view.layerWave) {   // 원본 141: 겹친 아이템의 파형을 파형 칸에 옅게
+            const auto wl = p.withTop(p.getBottom() - kWaveH);
+            const float mid = wl.getCentreY(), half = wl.getHeight() * 0.48f;
+            g.setColour(tint.withAlpha(0.22f));
+            for (float x = p.getX(); x < p.getRight(); x += 1.0f) {
+                const double fa = projectToFrame(j, frameToProject(item, frameAt(x)));
+                const double fb = projectToFrame(j, frameToProject(item, frameAt(x + 1.0f)));
+                if (fa < 0 || fb < 0) continue;
+                const int f0 = (int)fa, f1 = juce::jmax(f0 + 1, (int)fb);
+                if (f0 >= (int)other->ctrl.size()) continue;
+                int hi = 0, lo = 0;
+                for (int f = f0; f < juce::jmin((int)other->ctrl.size(), f1); ++f) {
+                    const auto& c = other->ctrl[(size_t)f];
+                    hi = juce::jmax(hi, juce::jmax((int)c.wave[0], (int)c.wave[2]));
+                    lo = juce::jmin(lo, juce::jmin((int)c.wave[1], (int)c.wave[3]));
+                }
+                const float y0 = mid - half * juce::jlimit(-1.0f, 1.0f, hi / 16384.0f);
+                const float y1 = mid - half * juce::jlimit(-1.0f, 1.0f, lo / 16384.0f);
+                g.fillRect(juce::Rectangle<float>(x, y0, 1.0f, juce::jmax(1.0f, y1 - y0)));
+            }
+        }
+        if (view.layerLabels) {   // 원본 144: 겹친 아이템의 라벨을 위쪽에
+            g.setFont(font(10.5f));
+            for (int i = 0; i < other->hdr.nLabel; ++i) {
+                vslib::LabelData d{};
+                if (vslib::GetLabel(*other, i, &d) != vslib::kOk) continue;
+                const double a = projectToFrame(item, frameToProject(j, d.pos));
+                const double b = projectToFrame(item, frameToProject(j, juce::jmax(d.pos, d.length)));
+                if (a < 0) continue;
+                const float xa = xOf(a), xb = juce::jmax(xa + 2.0f, xOf(b));
+                if (xb < p.getX() || xa > p.getRight()) continue;
+                char buf[0x41] = {};
+                std::memcpy(buf, d.text, 0x40);
+                const float y = p.getY() + 2.0f + 13.0f * (float)(j % 3);
+                g.setColour(tint.withAlpha(0.18f));
+                g.fillRect(juce::Rectangle<float>(xa, y, xb - xa, 12.0f));
+                g.setColour(tint.withAlpha(0.8f));
+                g.drawVerticalLine((int)xa, y, y + 12.0f);
+                g.drawText(juce::String::fromUTF8(buf), juce::Rectangle<float>(xa + 3, y, juce::jmax(50.0f, xb - xa), 12.0f),
+                           juce::Justification::centredLeft, true);
+            }
+        }
         if (view.layerNotes) {
             for (int i = 0; i < other->hdr.nNote; ++i) {
                 vslib::NoteData nd{};
@@ -656,6 +821,106 @@ void PitchEditor::paintLayers(juce::Graphics& g, juce::Rectangle<float> p) {
             }
         }
     }
+}
+
+// 원본 146: 선택 구간 머리부터 복사해 둔 값을 점선으로 겹쳐 보인다 (붙여넣으면 이렇게 된다)
+void PitchEditor::paintClipboard(juce::Graphics& g, juce::Rectangle<float> p) {
+    auto* it = cur();
+    if (!it || editops::clipboardLength() <= 0.0 || it->hdr.sampFreq <= 0) return;
+    const int mode = editMode();
+    const double fs = it->hdr.sampFreq, cps = it->hdr.ctrlPntPs;
+    auto edtSec = [&](double f) { return it->orgToEdit(f * fs / cps) / fs; };
+    const double t0 = edtSec(selStart);
+    juce::Path path;
+    bool open = false;
+    for (float x = juce::jmax(p.getX(), xOf(selStart)); x < juce::jmin(p.getRight(), xOf(selEnd)); x += 2.0f) {
+        double v = 0.0;
+        bool voiced = true;
+        if (!editops::clipboardValue(mode, edtSec(frameAt(x)) - t0, v, voiced) || !voiced) { open = false; continue; }
+        float y;
+        switch (param) {
+        case Param::Pitch: if (v <= 0) { open = false; continue; } y = yOf(v); break;
+        case Param::Voicing: y = yOfValue(v == 0 ? 1.0 : 0.0); break;
+        case Param::Volume: case Param::Pan: y = yOfValue(v * 100.0); break;
+        case Param::Dynamics: {
+            const int f = juce::jlimit(0, (int)it->ctrl.size() - 1, (int)frameAt(x));
+            const double org = it->ctrl[(size_t)f].dynOrg;
+            y = yOfValue(org != 0.0 ? v / org * 100.0 : 100.0);
+            break;
+        }
+        case Param::Breath: case Param::Bright: case Param::Clear: y = yOfValue(v / 100.0); break;
+        default: y = yOfValue(v); break;
+        }
+        if (!open) { path.startNewSubPath(x, y); open = true; }
+        else path.lineTo(x, y);
+    }
+    juce::Path dashed;
+    const float dash[] = {4.0f, 3.0f};
+    juce::PathStrokeType(1.5f).createDashedStroke(dashed, path, dash, 2);
+    g.setColour(juce::Colours::white.withAlpha(0.75f));
+    g.fillPath(dashed);
+}
+
+// 원본 145: 커서 자리의 값을 작은 상자로
+void PitchEditor::paintPopup(juce::Graphics& g, juce::Rectangle<float> p) {
+    auto* it = cur();
+    const double f = frameAt(hover.x);
+    if (!it || f < 0 || f >= (double)it->ctrl.size()) return;
+    const auto& c = it->ctrl[(size_t)f];
+    const double a4 = s.project().prjItems[item].freqA4 > 0 ? s.project().prjItems[item].freqA4 : 440.0;
+    auto popupHz = [a4](double cent) { return juce::String(a4 * std::pow(2.0, (cent - 6900.0) / 1200.0), 1) + "Hz"; };
+    juce::String txt;
+    if (isPitch()) {
+        const double cent = centAt(hover.y);
+        const int m = (int)std::lround(cent / 100.0);
+        txt << noteLabel(m, view.scaleFormat) << " " << (cent - m * 100.0 >= 0 ? "+" : "") << (int)std::lround(cent - m * 100.0)
+            << "  " << popupHz(cent);
+        if (c.fixEdit == 0 && c.pitEdit > 0) {
+            const int pm = (int)std::lround(c.pitEdit / 100.0);
+            txt << "\n" << T("곡선 ") << noteLabel(pm, view.scaleFormat) << " " << (c.pitEdit - pm * 100 >= 0 ? "+" : "")
+                << (int)(c.pitEdit - pm * 100) << "  " << popupHz(c.pitEdit);
+        }
+    } else {
+        const auto& in = info(param);
+        txt << T(in.name) << " " << juce::String(valueAtFrame((int)f), in.step < 1 ? 2 : 1) << in.unit
+            << T("   커서 ") << juce::String(valueAt(hover.y), 1) << in.unit;
+    }
+    const double fs = juce::jmax(1, it->hdr.sampFreq);
+    txt << "\n" << editops::formatTime(frameToProject(item, f) / fs);
+    g.setFont(mono(11.0f));
+    juce::StringArray lines;
+    lines.addLines(txt);
+    float w = 0;
+    for (auto& l : lines) w = juce::jmax(w, (float)g.getCurrentFont().getStringWidth(l));
+    auto box = juce::Rectangle<float>(hover.x + 14, hover.y + 14, w + 14, 15.0f * lines.size() + 8);
+    if (box.getRight() > p.getRight()) box.setX(hover.x - 14 - box.getWidth());
+    if (box.getBottom() > p.getBottom()) box.setY(hover.y - 14 - box.getHeight());
+    g.setColour(juce::Colour(0xee15171c));
+    g.fillRoundedRectangle(box, 5.0f);
+    g.setColour(col::border);
+    g.drawRoundedRectangle(box, 5.0f, 1.0f);
+    g.setColour(col::text);
+    for (int i = 0; i < lines.size(); ++i)
+        g.drawText(lines[i], box.getX() + 7, box.getY() + 4 + 15.0f * i, w + 2, 15.0f, juce::Justification::centredLeft, false);
+}
+
+// 확장 설정: 배경 그림 (맞춤 / 9 자리 / 가운데)
+void PitchEditor::paintBackground(juce::Graphics& g, juce::Rectangle<float> p) {
+    const auto& img = view.background;
+    juce::Rectangle<float> r((float)img.getWidth(), (float)img.getHeight());
+    const int pos = view.backgroundPos;
+    if (pos == 0) {
+        r = p;
+    } else {
+        const float L = p.getX(), Rr = p.getRight() - r.getWidth(), Tp = p.getY(), B = p.getBottom() - r.getHeight();
+        const float cx = p.getCentreX() - r.getWidth() * 0.5f, cy = p.getCentreY() - r.getHeight() * 0.5f;
+        const float xs[10] = {0, L, cx, Rr, Rr, Rr, cx, L, L, cx};
+        const float ys[10] = {0, Tp, Tp, Tp, cy, B, B, B, cy, cy};
+        r.setPosition(xs[juce::jlimit(1, 9, pos)], ys[juce::jlimit(1, 9, pos)]);
+    }
+    g.setOpacity(juce::jlimit(0, 100, view.backgroundAlpha) / 100.0f);
+    g.drawImage(img, r, juce::RectanglePlacement::stretchToFit);
+    g.setOpacity(1.0f);
 }
 
 int PitchEditor::labelAt(juce::Point<float> pt) const {
@@ -737,7 +1002,7 @@ void PitchEditor::paintNotes(juce::Graphics& g, juce::Rectangle<float> p) {
             const int off = (int)std::lround(nb.avg - m * 100.0);
             g.setColour(col::accent2.withAlpha(0.85f));
             g.setFont(font(11.0f, true));
-            juce::String t = noteName(m);
+            juce::String t = noteLabel(m, view.scaleFormat);
             if (nb.box.getWidth() > 70 && off != 0) t << "  " << (off > 0 ? "+" : "") << off;
             g.drawText(t, nb.box.reduced(6, 0), juce::Justification::centredLeft, false);
         }
@@ -765,13 +1030,14 @@ void PitchEditor::paintCurves(juce::Graphics& g, juce::Rectangle<float> p, float
         return path;
     };
     const juce::PathStrokeType thin(1.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
-    g.setColour(juce::Colours::white.withAlpha(0.26f * alpha));
+    g.setColour(view.colours[0].withMultipliedAlpha(alpha));
     g.strokePath(build(false), thin);
     const auto e = build(true);
-    g.setColour(col::accent.withAlpha(0.18f * alpha));
-    g.strokePath(e, juce::PathStrokeType(5.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    g.setColour(col::accent.withAlpha(alpha));
-    g.strokePath(e, juce::PathStrokeType(1.9f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    const auto ec = view.colours[1];
+    g.setColour(ec.withAlpha(0.18f * alpha));
+    g.strokePath(e, juce::PathStrokeType(view.lineWidth + 3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour(ec.withMultipliedAlpha(alpha));
+    g.strokePath(e, juce::PathStrokeType(view.lineWidth, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 }
 
 void PitchEditor::paintValueCurve(juce::Graphics& g, juce::Rectangle<float> p) {
@@ -789,7 +1055,7 @@ void PitchEditor::paintValueCurve(juce::Graphics& g, juce::Rectangle<float> p) {
             while (e < fb && (it->ctrl[(size_t)e].fixEdit == 0) == v) ++e;
             const float x0 = xOf(f), x1 = xOf(e);
             if (v) {
-                g.setColour(col::accent.withAlpha(0.55f));
+                g.setColour(editColour().withAlpha(0.55f));
                 g.fillRoundedRectangle(juce::Rectangle<float>(x0, topY + 6, x1 - x0, midY - topY - 14), 3.0f);
             } else {
                 g.setColour(juce::Colours::white.withAlpha(0.12f));
@@ -821,13 +1087,13 @@ void PitchEditor::paintValueCurve(juce::Graphics& g, juce::Rectangle<float> p) {
     if (fb > fa) {
         fill.lineTo(xOf(fb - 0.5), yOfValue(info(param).def));
         fill.closeSubPath();
-        g.setColour(col::accent.withAlpha(0.08f));
+        g.setColour(editColour().withAlpha(0.08f));
         g.fillPath(fill);
     }
-    g.setColour(juce::Colours::white.withAlpha(0.22f));
+    g.setColour(origColour());
     g.strokePath(orig, juce::PathStrokeType(1.2f));
-    g.setColour(col::accent);
-    g.strokePath(ed, juce::PathStrokeType(1.9f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour(editColour());
+    g.strokePath(ed, juce::PathStrokeType(view.lineWidth, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     // 설명
     g.setColour(col::faint);
     g.setFont(font(12.0f));
@@ -1232,21 +1498,29 @@ void PitchEditor::mouseDoubleClick(const juce::MouseEvent& e) {
 
 void PitchEditor::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& w) {
     if (!cur()) return;
-    if (e.mods.isCommandDown() || e.mods.isCtrlDown()) {
-        zoomTime(1.0 + w.deltaY * 1.5, e.position.x);
-        return;
-    }
-    if (e.mods.isAltDown() && isPitch()) {   // 세로 확대
-        const double c = centAt(e.position.y);
-        pxPerCent = juce::jlimit(0.03, 2.0, pxPerCent * (1.0 + w.deltaY * 1.5));
-        centTop = c + (e.position.y - plot().getY()) / pxPerCent;
-    } else {
-        const float dx = e.mods.isShiftDown() ? w.deltaY : w.deltaX;
-        const float dy = e.mods.isShiftDown() || !isPitch() ? 0.0f : w.deltaY;
-        frameLeft -= dx * 400.0 / pxPerFrame;
-        if (!isPitch() && !e.mods.isShiftDown()) frameLeft -= w.deltaY * 400.0 / pxPerFrame;
-        centTop += dy * 400.0 / pxPerCent;
-    }
+    // 원본 스크롤 설정: 휠·틸트 휠마다 [가로 스크롤, 가로 확대, 세로 스크롤, 세로 확대] 를 보조키 조합으로 고른다
+    const int mods = (e.mods.isAltDown() ? 1 : 0) | (e.mods.isCommandDown() || e.mods.isCtrlDown() ? 2 : 0) | (e.mods.isShiftDown() ? 4 : 0);
+    auto act = [&](int src, float d) {
+        if (d == 0.0f) return;
+        int a = -1;
+        for (int k = 0; k < 4 && a < 0; ++k) if (view.wheelMods[src][k] == mods) a = k;
+        if (a < 0) a = src == 0 ? (isPitch() ? 2 : 0) : 0;   // 맞는 조합이 없으면 기본 동작
+        if (a == 2 && !isPitch()) a = 0;
+        switch (a) {
+        case 0: frameLeft -= d * 400.0 / pxPerFrame; break;
+        case 1: zoomTime(1.0 + d * 1.5, e.position.x); return;
+        case 2: centTop += d * 400.0 / pxPerCent; break;
+        case 3:
+            if (isPitch()) {
+                const double c = centAt(e.position.y);
+                pxPerCent = juce::jlimit(0.03, 2.0, pxPerCent * (1.0 + d * 1.5));
+                centTop = c + (e.position.y - plot().getY()) / pxPerCent;
+            }
+            break;
+        }
+    };
+    act(0, w.deltaY);
+    if (view.tiltWheel) act(1, w.deltaX);
     clampView();
     repaint();
 }

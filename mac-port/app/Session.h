@@ -43,6 +43,24 @@ public:
     vslib::Track* trackOf(int itemIndex) { return item(itemIndex) ? &proj->tracks[proj->prjItems[itemIndex].track] : nullptr; }
     void setItemOffset(int itemIndex, double seconds);
     void removeItem(int itemIndex);
+    // 타임라인 (원본 주 창): 트랙 추가·삭제, 아이템 옮기기, 트랙·아이템 클립보드
+    int numTracks() const { return proj->hdr.nTrack; }
+    int addTrack();                                                        // 원본 92. 새 트랙 번호, 실패하면 -1
+    void moveItems(const std::vector<int>& items, double deltaSamples, int deltaTrack);
+    void placeItem(int itemIndex, int track, double offsetSamples);
+    void removeItems(std::vector<int> items);
+    void removeTracks(std::vector<int> tracks);                            // 트랙과 그 위의 아이템
+    void copyItems(const std::vector<int>& items);                         // 원본 99~101
+    void copyTracks(const std::vector<int>& tracks);                       // 원본 86~88
+    juce::String pasteItems(int track, double offsetSamples);              // 가장 앞 아이템이 offset 에 오도록
+    juce::String pasteTracks();                                            // 맨 끝에 새 트랙으로
+    bool hasItemClip() const { return !clip.empty() && !clipIsTracks; }
+    bool hasTrackClip() const { return !clip.empty() && clipIsTracks; }
+    double itemEnd(int itemIndex) const;                                   // 프로젝트 샘플
+    int initialTracks = 1;                                                 // 확장 설정: 새 프로젝트의 트랙 수
+    int addTrackTarget = -1;                                               // 다음 오디오 추가를 놓을 트랙 (-1: 빈 트랙)
+    double addOffsetTarget = 0.0;
+
     // 원본 트랙·아이템 메뉴
     juce::String duplicateItem(int itemIndex);                  // 아이템 복사 → 새 트랙에 붙여넣기 (CopyItem)
     juce::String exportTrack(int track, const juce::File& f);   // 원본 95: 트랙 하나만 (믹스 모드 3)
@@ -126,6 +144,12 @@ private:
     std::unique_ptr<juce::ResamplingAudioSource> resampler;
     std::vector<Snap> undoStack, redoStack;
     std::map<const vslib::Item*, std::shared_ptr<Spectrum>> spectra;
+    struct ClipItem { std::unique_ptr<vslib::Item> item; vslib::PrjItem pi{}; int relTrack = 0; double relOffset = 0; };
+    std::vector<ClipItem> clip;
+    std::vector<vslib::Track> clipTracks;
+    bool clipIsTracks = false;
+    int freeItemId() const;
+    void closeEnginesFrom(int itemIndex);
     void replaceItem(int itemIndex, std::unique_ptr<vslib::Item> fresh);
     bool itemRange(juce::int64& a, juce::int64& b) const;
     juce::File tempDir;

@@ -92,6 +92,11 @@ juce::String importLabels(Context&, const juce::String& text);                  
 juce::String exportLabels(const Context&, bool afterTiming);                       // 183
 juce::String exportPitchCsv(const vslib::Project&);                                // 176
 
+// 원본 146 "클립보드 데이터 표시": 195 로 복사한 값. mode 는 Context::mode 와 같은 번호.
+// relSec(복사 시작 기준 편집 후 초)의 값을 돌려준다. 유성이 아니면 voiced=false
+double clipboardLength();
+bool clipboardValue(int mode, double relSec, double& value, bool& voiced);
+
 // 시각 문자열 (원본 cf0112 / cf0113 "MM:SS.mmm")
 juce::String formatTime(double sec);
 double parseTime(const juce::String&);
