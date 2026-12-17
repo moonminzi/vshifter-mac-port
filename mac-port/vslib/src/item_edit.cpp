@@ -488,4 +488,150 @@ int32_t CopyItemEditPrm(Item& dst, const Item& src) {
     return kOk;
 }
 
+// ---- 노트 가중치 [관찰] CreateNoteWeight 0x10022fa0 (어셈블리 대조) ----------------------------
+namespace {
+// 경계 구간의 *PIT 최대·최소. 원본은 내림/오름이 3번 넘게 나오면 그 뒤로는 갱신하지 않는다.
+struct MaxMin { int mx = 0, mn = 0x3200; };
+
+MaxMin scanPit(const std::vector<int>& pit, int from, int count, int step, int lo, int hi) {
+    MaxMin r;
+    int down = 0, up = 0, prev = -1;
+    for (int k = 0, i = from; k < count; ++k, i += step) {
+        if (i < lo || i >= hi) continue;
+        const int v = pit[(size_t)i];
+        if (v > r.mx && down < 3) r.mx = v;
+        if (v < r.mn && up < 3) r.mn = v;
+        if (prev != -1) {
+            if (v < prev) ++down;
+            if (v > prev) ++up;
+        }
+        prev = v;
+    }
+    return r;
+}
+inline double clamp01(double v) { return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v); }
+inline double smooth01(double t) { t = clamp01(t); return (3.0 - (t + t)) * t * t; }
+} // namespace
+
+int32_t CreateNoteWeight(const Item& it, double* w, int32_t a, int32_t b, int32_t range[2]) {
+    const int nNote = it.hdr.nNote, n = it.hdr.nCtrlPnt;
+    if (a < 0 || a >= nNote || b < 0 || b >= nNote) return -1;
+    auto ns = [&](int i) { return rd32(it.notes.data() + (size_t)i * kNoteSize); };
+    auto nl = [&](int i) { return rd32(it.notes.data() + (size_t)i * kNoteSize + 4); };
+    const int st = ns(a), end = ns(b) + nl(b);
+    const int h = it.hdr.ctrlPntPs / 2;
+    int lo = st - h;
+    lo = lo < 0 ? 0 : (lo > n ? n : lo);
+    int hi = h + end;
+    hi = hi < 0 ? 0 : (hi > n ? n : hi);
+    for (int i = 0; i < n; ++i) w[i] = 0.0;
+    for (int i = st; i < end; ++i) w[i] = 1.0;
+    std::vector<int> pit((size_t)std::max(n, 0));
+    for (int i = 0; i < n && i < (int)it.ctrl.size(); ++i) pit[(size_t)i] = it.ctrl[(size_t)i].pitOrg;
+    auto in = [&](int i) { return i >= lo && i < hi; };
+
+    if (a >= 1) {
+        const int ps = ns(a - 1), pl = nl(a - 1), cs = ns(a), cl = nl(a);
+        const int A = pl / 2 + ps, B = cl / 2 + cs;
+        const int last = ps + pl - 1;
+        const MaxMin m1 = scanPit(pit, last, last - A + 1, -1, lo, hi);
+        const MaxMin m2 = scanPit(pit, cs, B - cs + 1, 1, lo, hi);
+        int base = m1.mx, to = m2.mn;
+        if (std::abs(m1.mx - m2.mn) <= std::abs(m2.mx - m1.mn)) { base = m1.mn; to = m2.mx; }
+        const int diff = to - base;
+        if (std::abs(diff) >= 50) {
+            for (int i = A; i < B; ++i)
+                if (in(i)) w[i] = clamp01((double)(pit[(size_t)i] - base) / (double)diff);
+        } else {
+            for (int i = A; i < B; ++i)
+                if (in(i)) w[i] = smooth01((double)(i - st) / 20.0 + 0.5);
+        }
+        double m = 1.0;
+        for (int i = st - 1; i >= A; --i)
+            if (in(i)) { m = std::min(w[i], m); if (w[i] > m) w[i] = m; }
+        m = 0.0;
+        for (int i = st; i < B; ++i)
+            if (in(i)) { m = std::max(w[i], m); if (m > w[i]) w[i] = m; }
+    }
+    if (b < nNote - 1) {
+        const int cs = ns(b), cl = nl(b), xs = ns(b + 1), xl = nl(b + 1);
+        const int C = cl / 2 + cs, D = xl / 2 + xs;
+        const int last = cs + cl - 1;
+        const MaxMin m3 = scanPit(pit, last, last - C + 1, -1, lo, hi);
+        const MaxMin m4 = scanPit(pit, xs, D - xs + 1, 1, lo, hi);
+        int top = m3.mx, bot = m4.mn;   // top 에서 1, bot 에서 0
+        if (std::abs(m3.mx - m4.mn) <= std::abs(m4.mx - m3.mn)) { bot = m4.mx; top = m3.mn; }
+        if (std::abs(bot - top) >= 50) {
+            for (int i = C; i < D; ++i)
+                if (in(i)) w[i] = clamp01((double)(pit[(size_t)i] - bot) / (double)(top - bot));
+        } else {
+            for (int i = C; i < D; ++i)
+                if (in(i)) w[i] = smooth01((double)(end - i) / 20.0 + 0.5);
+        }
+        double m = 0.0;
+        for (int i = end - 1; i >= C; --i)
+            if (in(i)) { m = std::max(w[i], m); if (m > w[i]) w[i] = m; }
+        m = 1.0;
+        for (int i = end; i < D; ++i)
+            if (in(i)) { m = std::min(w[i], m); if (w[i] > m) w[i] = m; }
+    }
+    range[0] = lo;
+    range[1] = hi;
+    return 0;
+}
+
+// ---- 유무성 재판정 [관찰] AnalyzeFixFlg 0x1001f7c0 (어셈블리 대조) --------------------------
+void AnalyzeFixFlg(Item& it, int32_t s, int32_t e) {
+    if ((it.hdr.flags & 1) == 0) return;
+    const int n = it.hdr.nCtrlPnt;
+    if (n <= 0 || (int)it.ctrl.size() < n) return;
+    auto& c = it.ctrl;
+    const double thr = std::pow(10.0, (double)it.hdr._13a / 20.0);
+    const double thrV = (double)(uint16_t)it.hdr._13e;
+    double mx = 0.0;
+    for (int i = 0; i < n; ++i) mx = std::max(c[(size_t)i].dynOrg, mx);
+    const double th = mx * thr;
+    s = s < 0 ? 0 : (s > n ? n : s);
+    e = e < 0 ? 0 : (e > n ? n : e);
+    auto in = [&](int i) { return i >= s && i < e; };
+    int prev = s > 0 ? c[(size_t)s - 1].fixOrg : 1;
+    for (int i = s; i < e; ++i) {
+        const double d = c[(size_t)i].dynOrg;
+        const double v = (double)(uint16_t)c[(size_t)i]._50;
+        int fix;
+        if (prev == 0) fix = (th * 0.3981 > d) || (thrV * 0.9 > v);
+        else fix = (th > d) || (thrV * 1.1 > v);
+        c[(size_t)i].fixOrg = (int16_t)fix;
+        prev = fix;
+    }
+    // 피치 후보가 800 cent 넘게 튀는 곳은 앞뒤 둘 다 무성
+    for (int i = 0; i < n - 1; ++i) {
+        if (std::abs(c[(size_t)i].pitAnalyze[0] - c[(size_t)i + 1].pitAnalyze[0]) >= 800) {
+            if (in(i)) c[(size_t)i].fixOrg = 1;
+            if (in(i + 1)) c[(size_t)i + 1].fixOrg = 1;
+        }
+    }
+    // 짧은 구멍 메우기: 길이 L(1..10)의 무성 구간이 유성 사이에 있고 피치가 매끄러우면 유성으로,
+    // 유성 구간이 무성 사이에 있으면 무성으로
+    for (int L = 1; L <= 10; ++L) {
+        const int count = n - (L + 1);
+        if (count <= 0) continue;
+        for (int k = 0; k < count; ++k) {
+            if (c[(size_t)k].fixOrg != 0 || c[(size_t)k + L + 1].fixOrg != 0) continue;
+            bool smooth = true;
+            for (int j = k; j < k + L + 1; ++j)
+                if (std::abs(c[(size_t)j].pitAnalyze[0] - c[(size_t)j + 1].pitAnalyze[0]) > 200) { smooth = false; break; }
+            if (!smooth) continue;
+            for (int j = k + 1; j < k + L + 1; ++j)
+                if (in(j)) c[(size_t)j].fixOrg = 0;
+        }
+        for (int k = 0; k < count; ++k) {
+            if (c[(size_t)k].fixOrg != 1 || c[(size_t)k + L + 1].fixOrg != 1) continue;
+            for (int j = k + 1; j < k + 1 + L; ++j)
+                if (in(j)) c[(size_t)j].fixOrg = 1;
+        }
+    }
+    for (int i = s; i < e; ++i) c[(size_t)i].fixEdit = c[(size_t)i].fixOrg;
+}
+
 } // namespace vslib

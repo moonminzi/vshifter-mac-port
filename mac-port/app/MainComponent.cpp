@@ -472,6 +472,11 @@ MainComponent::MainComponent(bool withAudio) {
     editButton.setTooltip(T("원본 VocalShifter 편집 메뉴 (피치·포먼트·볼륨·팬·다이내믹스·타이밍·노트…). 선택 구간에 적용, 선택이 없으면 아이템 전체"));
     editButton.onClick = [this] { showEditMenu(); };
     addAndMakeVisible(editButton);
+    itemButton.setButtonText(T("아이템 ▾"));
+    setVariant(itemButton, "chip");
+    itemButton.setTooltip(T("원본 VocalShifter 아이템·편집 메뉴: 선택·반복·복사/붙여넣기, 소절·라벨 이동, 아이템 설정·EQ, 키·음역·기준 주파수 분석, WAV 내보내기"));
+    itemButton.onClick = [this] { showItemMenu(); };
+    addAndMakeVisible(itemButton);
 
     saveButton.setButtonText(T("저장"));
     exportButton.setButtonText(T("내보내기"));
@@ -510,6 +515,7 @@ void MainComponent::refresh() {
     synthBox.setVisible(s.item(s.selected) != nullptr);
     paramBox.setVisible(s.item(s.selected) != nullptr);
     editButton.setVisible(s.item(s.selected) != nullptr);
+    itemButton.setVisible(s.item(s.selected) != nullptr);
     paramBox.setSelectedId((int)pitch.getParam() + 1, juce::dontSendNotification);
     tempoSlider.setVisible(s.numItems() > 0);
     metroButton.setVisible(s.numItems() > 0);
@@ -565,7 +571,7 @@ void MainComponent::paint(juce::Graphics& g) {
     g.setFont(font(13.0f));
     juce::String title = s.projectFile.existsAsFile() ? s.projectFile.getFileNameWithoutExtension() : T("제목 없음");
     if (s.dirty) title << T(" · 수정됨");
-    const int titleX = editButton.isVisible() ? editButton.getRight() + 14 : sidebarToggle.getRight() + 12;
+    const int titleX = itemButton.isVisible() ? itemButton.getRight() + 14 : sidebarToggle.getRight() + 12;
     const int titleR = metroButton.isVisible() ? metroButton.getX() - 10 : saveButton.getX() - 10;
     if (titleR - titleX > 40)
         g.drawText(title, juce::Rectangle<int>(titleX, top.getY(), titleR - titleX, kTopH), juce::Justification::centredLeft, true);
@@ -685,6 +691,8 @@ void MainComponent::resized() {
     paramBox.setBounds(top.removeFromLeft(140));
     top.removeFromLeft(6);
     editButton.setBounds(top.removeFromLeft(72));
+    top.removeFromLeft(6);
+    itemButton.setBounds(top.removeFromLeft(84));
     exportButton.setBounds(top.removeFromRight(100));
     top.removeFromRight(8);
     saveButton.setBounds(top.removeFromRight(66));
@@ -857,42 +865,115 @@ juce::String fmtDb(double ratio) {
 }
 }
 
+editops::Context MainComponent::makeEditContext() {
+    editops::Context c;
+    c.proj = &s.project();
+    c.item = s.selected;
+    int a = 0, b = 0;
+    pitch.getSelection(a, b);
+    c.s = a;
+    c.n = juce::jmax(0, b - a);
+    c.hasSel = pitch.hasSelection();
+    c.playSample = (double)s.position();
+    if (s.item(s.selected)) {
+        const auto& pi = s.project().prjItems[s.selected];
+        c.key = juce::jlimit(0, 12, (int)pi.key);
+        c.tune = juce::jlimit(0, 3, (int)pi.tune);   // 사용자 음률(4)은 평균율로 계산
+    }
+    using P = PitchEditor::Param;
+    switch (pitch.getParam()) {
+    case P::Pitch: c.mode = 0; break;
+    case P::Formant: c.mode = 1; break;
+    case P::Volume: c.mode = 2; break;
+    case P::Pan: c.mode = 3; break;
+    case P::Dynamics: c.mode = 4; break;
+    case P::Breath: c.mode = 7; break;
+    case P::Bright: c.mode = 8; break;
+    case P::Clear: c.mode = 9; break;
+    case P::Voicing: c.mode = 11; break;
+    default: c.mode = 0; break;
+    }
+    return c;
+}
+
+void MainComponent::showItemMenu() {
+    if (!s.item(s.selected) || s.busy.isNotEmpty()) return;
+    juce::PopupMenu menu;
+    for (const auto& g : editops::itemGroups()) {
+        juce::PopupMenu sub;
+        for (int id : g.ids) {
+            if (id == 0) { sub.addSeparator(); continue; }
+            if (auto* c = editops::find(id)) sub.addItem(id, c->name);
+        }
+        menu.addSubMenu(g.name, sub);
+    }
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&itemButton),
+                       [this](int id) { if (id > 0) runEditCommand(id); });
+}
+
+// 명령이 돌려준 선택·재생 위치·반복 구간을 화면에 반영
+void MainComponent::applyCommandResult(int, editops::Context& c) {
+    if (c.selA >= 0) {
+        if (c.selB > c.selA) pitch.setSelection(c.selA, c.selB);
+        else pitch.clearSelection();
+    }
+    if (c.loopClear) s.clearLoop();
+    if (c.loopA >= 0 && c.loopB > c.loopA) s.setLoop((juce::int64)c.loopA, (juce::int64)c.loopB);
+    if (c.seekSample >= 0) s.seek((juce::int64)c.seekSample);
+    if (c.startPlay) s.play();
+}
+
+void MainComponent::showCommandResult(int id, const editops::Context& c) {
+    auto* cmd = editops::find(id);
+    if (!cmd) return;
+    editDialog = std::make_unique<juce::AlertWindow>(cmd->name, c.info, juce::MessageBoxIconType::NoIcon, this);
+    for (int i = 0; i < c.actions.size(); ++i) editDialog->addButton(c.actions[i], i + 1);
+    editDialog->addButton(T("닫기"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    editDialog->enterModalState(true, juce::ModalCallbackFunction::create([this, id](int result) {
+        editDialog.reset();
+        if (result <= 0 || !s.item(s.selected)) return;
+        auto c = makeEditContext();
+        c.action = result;
+        juce::String err;
+        {
+            const juce::ScopedLock sl(s.lock);
+            err = editops::run(id, c, {});
+        }
+        if (err.isNotEmpty()) showError(err);
+        applyCommandResult(id, c);
+        s.markEdited();
+        pitch.refreshView();
+        refresh();
+    }), false);
+}
+
 void MainComponent::runEditCommand(int id) {
     auto* cmd = editops::find(id);
     if (!cmd || !s.item(s.selected)) return;
+    if (cmd->file) { runFileCommand(id); return; }
 
-    auto makeContext = [this] {
-        editops::Context c;
-        c.proj = &s.project();
-        c.item = s.selected;
-        int a = 0, b = 0;
-        pitch.getSelection(a, b);
-        c.s = a;
-        c.n = juce::jmax(0, b - a);
-        c.playSample = (double)s.position();
-        return c;
-    };
-
-    auto apply = [this, id, makeContext](std::vector<double> values) {
-        auto c = makeContext();
+    auto apply = [this, id](std::vector<double> values) {
+        auto* cmd = editops::find(id);
+        auto c = makeEditContext();
         juce::String err;
-        s.pushUndo(s.selected);
+        if (cmd->edits) s.pushUndo(s.selected);
         {
             const juce::ScopedLock sl(s.lock);
             err = editops::run(id, c, values);
         }
-        if (err.isNotEmpty()) showError(err);
-        s.markEdited();
+        if (err.isNotEmpty()) { showError(err); if (!cmd->edits) return; }
+        applyCommandResult(id, c);
+        if (cmd->edits) s.markEdited();
         pitch.refreshView();
         refresh();
+        if (cmd->result && err.isEmpty()) showCommandResult(id, c);
     };
 
+    auto c0 = makeEditContext();
+    editops::prepare(id, c0);
     if (cmd->title.isEmpty() || cmd->params.empty()) { apply({}); return; }
 
     // 원본 f0074 매개변수 창
-    auto c0 = makeContext();
-    if (cmd->keyParam && c0.key == 0) cmd->params[0].value = editops::detectKey(c0);
-
     editDialog = std::make_unique<juce::AlertWindow>(cmd->title, juce::String(), juce::MessageBoxIconType::NoIcon, this);
     for (size_t i = 0; i < cmd->params.size(); ++i) {
         const auto& p = cmd->params[i];
@@ -907,8 +988,9 @@ void MainComponent::runEditCommand(int id) {
             juce::StringArray items;
             for (int k = 0; k < s.numItems(); ++k) items.add(k == s.selected ? juce::String("---") : s.itemName(k));
             editDialog->addComboBox(name, items, label);
-            editDialog->getComboBoxComponent(name)->setSelectedItemIndex(
-                p.value >= 0 && p.value < s.numItems() ? (int)p.value : s.selected, juce::dontSendNotification);
+            int def = (int)p.value;
+            if (def < 0 || def >= s.numItems() || def == s.selected) def = s.numItems() > 1 ? (s.selected == 0 ? 1 : 0) : s.selected;
+            editDialog->getComboBoxComponent(name)->setSelectedItemIndex(def, juce::dontSendNotification);
             break;
         }
         case editops::Type::Ratio:
@@ -919,6 +1001,12 @@ void MainComponent::runEditCommand(int id) {
             break;
         case editops::Type::Pitch:
             editDialog->addTextEditor(name, juce::String((int)p.value), p.label + T(" (cent, 6000 = C4, 6900 = A4)"));
+            break;
+        case editops::Type::Time:
+            editDialog->addTextEditor(name, p.text.isNotEmpty() ? p.text : editops::formatTime(0), p.label + T(" (분:초.밀리초)"));
+            break;
+        case editops::Type::Text:
+            editDialog->addTextEditor(name, p.text, label);
             break;
         case editops::Type::Int:
             editDialog->addTextEditor(name, juce::String((int)p.value), label);
@@ -931,7 +1019,7 @@ void MainComponent::runEditCommand(int id) {
         if (result != 1 || !editDialog) { editDialog.reset(); return; }
         std::vector<double> values;
         for (size_t i = 0; i < cmd->params.size(); ++i) {
-            const auto& p = cmd->params[i];
+            auto& p = cmd->params[i];
             const juce::String name = "p" + juce::String((int)i);
             double v = p.value;
             if (p.type == editops::Type::Combo || p.type == editops::Type::Item) {
@@ -940,6 +1028,8 @@ void MainComponent::runEditCommand(int id) {
                 const auto txt = editDialog->getTextEditorContents(name).trim();
                 if (p.type == editops::Type::Ratio) v = std::pow(10.0, txt.getDoubleValue() / 20.0);
                 else if (p.type == editops::Type::Float) v = txt.getDoubleValue();
+                else if (p.type == editops::Type::Time) { p.text = txt; v = editops::parseTime(txt); }
+                else if (p.type == editops::Type::Text) p.text = editDialog->getTextEditorContents(name);
                 else v = (double)txt.getIntValue();
             }
             values.push_back(v);
@@ -947,4 +1037,129 @@ void MainComponent::runEditCommand(int id) {
         editDialog.reset();
         apply(std::move(values));
     }), false);
+}
+
+// ---- 파일을 고르는 명령 (원본 f0154/f0156, f0160/f0161, f0164/f0166, f0016) ---------------------
+void MainComponent::runFileCommand(int id) {
+    const bool save = id != 178 && id != 182;
+    juce::String pattern = "*.mid;*.midi";
+    juce::String title = T("노트 MIDI 파일");
+    if (id == 182 || id == 183) { pattern = "*.txt"; title = T("라벨 텍스트 파일"); }
+    if (id == 184 || id == 186) { pattern = "*.wav"; title = T("WAV 파일"); }
+    if (id == 176) { pattern = "*.csv"; title = T("피치 CSV 파일"); }
+    juce::File start = s.projectFile.existsAsFile() ? s.projectFile.getParentDirectory()
+                                                    : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+    if (save) {
+        const juce::String ext = pattern.fromFirstOccurrenceOf("*", false, false).upToFirstOccurrenceOf(";", false, false);
+        start = start.getChildFile(s.itemName(s.selected).upToLastOccurrenceOf(".", false, false) + ext);
+    }
+
+    auto afterLabelChoice = [this, id](const juce::File& f, int afterTiming, int tpq, int pbs) {
+        juce::String err;
+        auto c = makeEditContext();
+        switch (id) {
+        case 178: {
+            juce::MemoryBlock mb;
+            if (!f.loadFileAsData(mb)) { err = T("파일을 읽을 수 없습니다."); break; }
+            s.pushUndo(s.selected);
+            const juce::ScopedLock sl(s.lock);
+            err = editops::importNotesMidi(c, mb);
+            break;
+        }
+        case 179: {
+            juce::MemoryBlock mb;
+            {
+                const juce::ScopedLock sl(s.lock);
+                mb = editops::exportNotesMidi(c, tpq, pbs);
+            }
+            if (!f.replaceWithData(mb.getData(), mb.getSize())) err = T("파일을 쓸 수 없습니다.");
+            break;
+        }
+        case 182: {
+            s.pushUndo(s.selected);
+            const juce::ScopedLock sl(s.lock);
+            err = editops::importLabels(c, f.loadFileAsString());
+            break;
+        }
+        case 183: {
+            juce::String txt;
+            {
+                const juce::ScopedLock sl(s.lock);
+                txt = editops::exportLabels(c, afterTiming != 0);
+            }
+            if (!f.replaceWithText(txt)) err = T("파일을 쓸 수 없습니다.");
+            break;
+        }
+        case 176: {
+            juce::String txt;
+            {
+                const juce::ScopedLock sl(s.lock);
+                txt = editops::exportPitchCsv(s.project());
+            }
+            if (!f.replaceWithText(txt)) err = T("파일을 쓸 수 없습니다.");
+            break;
+        }
+        case 184:
+            err = s.exportItem(s.selected, f);
+            break;
+        case 186: {
+            auto* it = s.item(s.selected);
+            const int ps = it->hdr.ctrlPntPs > 0 ? it->hdr.ctrlPntPs : vslib::kFramesPerSecond;
+            const int fs = it->hdr.sampFreq;
+            int a = 0, b = 0;
+            pitch.getSelection(a, b);
+            const int sa = (int)((double)a / ps * fs), sb = (int)((double)b / ps * fs);
+            if (!pitch.hasSelection() || sa >= sb) { err = T("먼저 구간을 선택하세요."); break; }
+            err = s.exportItem(s.selected, f, sa, sb);
+            break;
+        }
+        default: break;
+        }
+        if (err.isNotEmpty()) showError(err);
+        else if (id == 178 || id == 182) showError(id == 178 ? T("노트를 가져왔습니다.") : T("라벨을 가져왔습니다."));
+        else showError(T("저장했습니다: ") + f.getFileName());
+        if (id == 178 || id == 182) s.markEdited();
+        pitch.refreshView();
+        refresh();
+    };
+
+    chooser = std::make_unique<juce::FileChooser>(title, start, pattern);
+    const int flags = save ? (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting)
+                           : juce::FileBrowserComponent::openMode;
+    chooser->launchAsync(flags | juce::FileBrowserComponent::canSelectFiles, [this, id, save, pattern, afterLabelChoice](const juce::FileChooser& fc) {
+        juce::File f = fc.getResult();
+        if (f == juce::File()) return;
+        if (save) {
+            const juce::String ext = pattern.fromFirstOccurrenceOf("*", false, false).upToFirstOccurrenceOf(";", false, false);
+            if (!f.hasFileExtension(ext)) f = f.withFileExtension(ext);
+        }
+        if (id == 179 || id == 183) {
+            // 원본 내보내기 창: MIDI 는 분해능·벤드 범위, 라벨은 시각 기준
+            editDialog = std::make_unique<juce::AlertWindow>(id == 179 ? T("노트 내보내기") : T("라벨 내보내기"), f.getFileName(),
+                                                             juce::MessageBoxIconType::NoIcon, this);
+            if (id == 179) {
+                editDialog->addTextEditor("tpq", "480", "Ticks Per Quarter Note (48~65535)");
+                editDialog->addTextEditor("pbs", "12", "Pitch bend sensitivity (1~24)");
+            } else {
+                editDialog->addComboBox("when", {T("타이밍 편집 전"), T("타이밍 편집 후")}, T("라벨 시각"));
+                editDialog->getComboBoxComponent("when")->setSelectedItemIndex(0, juce::dontSendNotification);
+            }
+            editDialog->addButton(T("확인"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+            editDialog->addButton(T("취소"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+            editDialog->enterModalState(true, juce::ModalCallbackFunction::create([this, id, f, afterLabelChoice](int r) {
+                if (r != 1 || !editDialog) { editDialog.reset(); return; }
+                int tpq = 480, pbs = 12, when = 0;
+                if (id == 179) {
+                    tpq = juce::jlimit(48, 65535, editDialog->getTextEditorContents("tpq").getIntValue());
+                    pbs = juce::jlimit(1, 24, editDialog->getTextEditorContents("pbs").getIntValue());
+                } else if (auto* cb = editDialog->getComboBoxComponent("when")) {
+                    when = cb->getSelectedItemIndex();
+                }
+                editDialog.reset();
+                afterLabelChoice(f, when, tpq, pbs);
+            }), false);
+            return;
+        }
+        afterLabelChoice(f, 0, 480, 12);
+    });
 }

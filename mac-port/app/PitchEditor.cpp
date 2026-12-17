@@ -1,4 +1,6 @@
 #include "PitchEditor.h"
+
+#include <cstring>
 #include "Theme.h"
 
 #include <cmath>
@@ -350,6 +352,32 @@ void PitchEditor::paintRuler(juce::Graphics& g, juce::Rectangle<float> r) {
         if (step < 1) label << "." << juce::String(cs).paddedLeft('0', 2);
         g.setColour(col::muted);
         g.drawText(label, juce::Rectangle<float>(x + 4, r.getY(), 70, r.getHeight() - 2), juce::Justification::centredLeft, false);
+    }
+    // 반복 구간 (원본 192~194)
+    if (s.hasLoop() && it->hdr.sampFreq > 0) {
+        const double off = s.project().prjItems[item].offset;
+        auto fr = [&](double x) { return it->editToOrg(x - off) * it->hdr.ctrlPntPs / it->hdr.sampFreq; };
+        const float xa = juce::jmax(r.getX(), xOf(fr((double)s.loopStart()))), xb = juce::jmin(r.getRight(), xOf(fr((double)s.loopEnd())));
+        if (xb > xa) {
+            g.setColour(col::accent.withAlpha(0.25f));
+            g.fillRect(juce::Rectangle<float>(xa, r.getBottom() - 6, xb - xa, 6));
+        }
+    }
+    // 라벨 (원본 181/290). 선택 표시된 라벨은 밝게
+    for (int i = 0; i < it->hdr.nLabel; ++i) {
+        vslib::LabelData d{};
+        vslib::GetLabel(*it, i, &d);
+        const float xa = xOf(d.pos), xb = xOf(juce::jmax(d.pos, d.length));
+        if (xb < r.getX() || xa > r.getRight()) continue;
+        char buf[0x41] = {};
+        std::memcpy(buf, d.text, 0x40);
+        const auto c = d.flag ? col::accent2 : col::accent2.withAlpha(0.55f);
+        g.setColour(c.withAlpha(d.flag ? 0.35f : 0.18f));
+        g.fillRect(juce::Rectangle<float>(xa, r.getY(), juce::jmax(2.0f, xb - xa), r.getHeight() - 7));
+        g.setColour(c);
+        g.drawVerticalLine((int)xa, r.getY(), r.getBottom());
+        g.drawText(juce::String::fromUTF8(buf), juce::Rectangle<float>(xa + 3, r.getY(), juce::jmax(60.0f, xb - xa), r.getHeight() - 8),
+                   juce::Justification::topLeft, true);
     }
     const double pf = playFrame();
     if (pf >= 0) {

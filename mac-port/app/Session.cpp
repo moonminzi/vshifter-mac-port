@@ -1,4 +1,6 @@
 #include "Session.h"
+
+#include <cstring>
 #include "Theme.h"
 #include "world4vs.h"
 
@@ -224,6 +226,40 @@ juce::String Session::exportMix(const juce::File& f) {
     return {};
 }
 
+juce::String Session::exportItem(int itemIndex, const juce::File& f, int start, int end) {
+    pause();
+    auto* it = item(itemIndex);
+    if (!it) return T("아이템이 없습니다");
+    const int total = start < end ? end - start : it->editSample();
+    if (total <= 0) return T("내보낼 내용이 없습니다");
+    f.deleteFile();
+    std::unique_ptr<juce::AudioFormatWriter> w(juce::WavAudioFormat().createWriterFor(
+        new juce::FileOutputStream(f), it->hdr.sampFreq > 0 ? it->hdr.sampFreq : sampleRate(), 2, 24, {}, 0));
+    if (!w) return T("파일을 만들 수 없습니다: ") + f.getFileName();
+    vslib::MixMode mm;
+    mm.mode = 5;
+    mm.item = itemIndex;
+    mm.start = start;
+    mm.end = end;
+    constexpr int kChunk = 8192;
+    std::vector<double> buf((size_t)kChunk * 2);
+    juce::AudioBuffer<float> out(2, kChunk);
+    for (int pos = 0; pos < total; pos += kChunk) {
+        const int n = juce::jmin(kChunk, total - pos);
+        std::fill(buf.begin(), buf.end(), 0.0);
+        {
+            const juce::ScopedLock sl(lock);
+            vslib::GetMixData(*proj, buf.data(), pos, n, mm);
+        }
+        for (int s = 0; s < n; ++s) {
+            out.setSample(0, s, (float)buf[(size_t)s * 2]);
+            out.setSample(1, s, (float)buf[(size_t)s * 2 + 1]);
+        }
+        w->writeFromAudioSampleBuffer(out, 0, n);
+    }
+    return {};
+}
+
 void Session::newProject() {
     pause();
     {
@@ -235,6 +271,8 @@ void Session::newProject() {
         undoStack.clear();
         redoStack.clear();
         playPos = 0;
+        loopA = 0;
+        loopB = 0;
     }
     sendChangeMessage();
 }
@@ -373,7 +411,11 @@ void Session::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
     const juce::int64 pos = playPos.load();
     const int total = totalSamples();
     if (pos >= total) { playing = false; return; }
-    const int n = (int)juce::jmin<juce::int64>(info.numSamples, total - pos);
+    juce::int64 stop = total;
+    const juce::int64 la = loopA.load(), lb = loopB.load();
+    if (lb > la && pos < lb) stop = juce::jmin<juce::int64>(stop, lb);
+    const int n = (int)juce::jmin<juce::int64>(info.numSamples, stop - pos);
+    if (n <= 0) { playPos = la; return; }
     mixBuf.assign((size_t)n * 2, 0.0);
     vslib::GetMixData(*proj, mixBuf.data(), (int)pos, n);
     if (metronome) vslib::AddMetronome(*proj, mixBuf.data(), (int)pos, n, 0, 0.3);
@@ -382,14 +424,17 @@ void Session::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
         float* d = buf->getWritePointer(ch, info.startSample);
         for (int s = 0; s < n; ++s) d[s] = (float)juce::jlimit(-1.0, 1.0, mixBuf[(size_t)s * 2 + ch]);
     }
-    playPos = pos + n;
+    playPos = (lb > la && pos + n >= lb) ? la : pos + n;
 }
 
 // ---- 되돌리기 ----------------------------------------------------------------
 Session::Snap Session::snapOf(int itemIndex) const {
     Snap s;
     s.item = itemIndex;
-    if (auto* it = item(itemIndex)) { s.ctrl = it->ctrl; s.notes = it->notes; s.nNote = it->hdr.nNote; s.time = it->time; s.rhythm = it->rhythm; }
+    if (auto* it = item(itemIndex)) {
+        s.ctrl = it->ctrl; s.notes = it->notes; s.nNote = it->hdr.nNote; s.time = it->time; s.rhythm = it->rhythm;
+        s.labels = it->labels; s.nLabel = it->hdr.nLabel; s.hdr = it->hdr;
+    }
     return s;
 }
 
@@ -406,6 +451,14 @@ void Session::restore(const Snap& s) {
             it->hdr.nTimeCtrl = (int32_t)s.time.size();
             it->rhythm = s.rhythm;
         }
+        it->labels = s.labels;
+        it->hdr.nLabel = s.nLabel;
+        // 편집 명령이 고치는 헤더 값만 (유무성 문턱, EQ·HEQ 곡선)
+        it->hdr._13a = s.hdr._13a;
+        it->hdr._13e = s.hdr._13e;
+        std::memcpy(it->hdr.brightCurve, s.hdr.brightCurve, sizeof(it->hdr.brightCurve));
+        std::memcpy(it->hdr.clearCurve, s.hdr.clearCurve, sizeof(it->hdr.clearCurve));
+        std::memcpy(it->hdr.heqCurve, s.hdr.heqCurve, sizeof(it->hdr.heqCurve));
     }
     selected = s.item;
     markEdited();

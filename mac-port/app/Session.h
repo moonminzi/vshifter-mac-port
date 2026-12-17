@@ -34,6 +34,8 @@ public:
     void openProjectAsync(const juce::File& f, std::function<void(juce::String)> done);
     juce::String saveProject(const juce::File& f);
     juce::String exportMix(const juce::File& f);
+    // 원본 f0333 모드 5: 아이템 하나만, 트랙 볼륨·팬 없이. start<end 면 아이템 원본 샘플 [start, end) 만
+    juce::String exportItem(int itemIndex, const juce::File& f, int start = 0, int end = 0);
     void newProject();
     void setSynthMode(int itemIndex, int mode, std::function<void(juce::String)> done);
     void setTrackMute(int itemIndex, bool mute);
@@ -54,6 +56,12 @@ public:
     void togglePlay() { isPlaying() ? pause() : play(); }
     void seek(juce::int64 samplePos);
     bool isPlaying() const { return playing.load(); }
+    // 반복 구간 (원본 192~194). a < b 일 때 재생이 b 에 닿으면 a 로 돌아간다
+    void setLoop(juce::int64 a, juce::int64 b) { loopA = a; loopB = b; sendChangeMessage(); }
+    void clearLoop() { loopA = loopB = 0; sendChangeMessage(); }
+    bool hasLoop() const { return loopB.load() > loopA.load(); }
+    juce::int64 loopStart() const { return loopA.load(); }
+    juce::int64 loopEnd() const { return loopB.load(); }
     juce::int64 position() const { return playPos.load(); }
 
     // 되돌리기 (선택 아이템의 피치·유무성 편집)
@@ -71,7 +79,8 @@ public:
 private:
     // 되돌리기: 아이템의 제어점 전체와 노트 표를 통째로 보관
     struct Snap { int item = -1; std::vector<vslib::CtrlPnt> ctrl; std::vector<uint8_t> notes; int32_t nNote = 0;
-                  std::vector<vslib::TimeCtrl> time; std::vector<double> rhythm; };
+                  std::vector<vslib::TimeCtrl> time; std::vector<double> rhythm;
+                  std::vector<uint8_t> labels; int32_t nLabel = 0; vslib::ItemHeader hdr{}; };
     Snap snapOf(int itemIndex) const;
     void restore(const Snap&);
     juce::String prepareWave(const juce::File& in, juce::File& wavOut, int& fs) const;
@@ -82,6 +91,7 @@ private:
     std::unique_ptr<vslib::Project> proj;
     std::atomic<bool> playing{false};
     std::atomic<juce::int64> playPos{0};
+    std::atomic<juce::int64> loopA{0}, loopB{0};
     std::vector<double> mixBuf;
     double deviceRate = 44100.0;
     juce::AudioDeviceManager deviceManager;

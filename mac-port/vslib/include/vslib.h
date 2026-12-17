@@ -107,9 +107,16 @@ struct PrjItem {
     int32_t track;        // +0x108
     int32_t _10c;
     double  offset;       // +0x110 프로젝트 내 시작 위치(샘플)
-    uint8_t _118[8];
+    double  measOffset;   // +0x118 소절 오프셋(초) [관찰] Get/SetPrjItemMeasOffset
     double  freqA4;       // +0x120 기본 440 [관찰] AddPrjItemInit
-    uint8_t _128[0x14c - 0x128];
+    int32_t key;          // +0x128 조 0=없음 1..12=C..B [관찰] GetPrjItemKey
+    int32_t tune;         // +0x12c 음률 0 평균율 1 순정률 2 피타고라스 3 중전 4 사용자 [관찰] GetPrjItemTune
+    int8_t  userTune[12]; // +0x130 사용자 음률 (cent) [관찰] GetPrjItemUserTune
+    uint16_t baseType;    // +0x13c 기준 주파수 지정 방식 (원본 창은 3) [관찰] GetPrjItemBaseFreq
+    uint16_t baseNote;    // +0x13e 기준 음 (MIDI 노트)
+    double  baseFreq;     // +0x140 기준 음 주파수
+    int8_t  keyType;      // +0x148 0 장조 1 단조 [관찰] GetPrjItemKeyType
+    uint8_t _149[3];
     int32_t option;       // +0x14c [관찰] SetPrjItemOption. 모핑: bit0 피치 제외, bit1 스펙트럼 제외, bit2 남은 가중치 몫
     uint8_t _150[0x200 - 0x150];
 };
@@ -241,6 +248,11 @@ void SetPitchArray(Item& it, const int32_t* cents, int32_t count, double stepSam
 int32_t AddTimeCtrl(Item& it, double org, double edt);
 // [관찰] DetectAttackTctrl 0x10024140: 어택 위치마다 time 제어점 추가 (clear면 중간 제어점을 먼저 지움)
 int32_t DetectAttackTctrl(Item& it, bool clear);
+// [관찰] CreateNoteWeight 0x10022fa0: 노트 a..b 구간의 가중치(0..1)를 w[nCtrlPnt]에 쓴다.
+// 앞뒤 노트와의 경계는 *PIT(pitOrg) 변화로 정한 전이 구간에서 0→1로 이어진다. range = 쓴 구간 [lo, hi).
+int32_t CreateNoteWeight(const Item& it, double* w, int32_t a, int32_t b, int32_t range[2]);
+// [관찰] AnalyzeFixFlg 0x1001f7c0: 다이내믹스 문턱(_13a dB)과 _50 문턱(_13e)으로 [s, e) 유무성 판정을 다시 한다.
+void AnalyzeFixFlg(Item& it, int32_t s, int32_t e);
 // 노트 [관찰] AddIP/DelIP/GetIP/SetIP_noteData, DetectNote 0x10022400, SetNotePitch 0x10022eb0
 int32_t AddNoteData(Item& it, int32_t start, int32_t len, int16_t pitch);
 int32_t DelNoteData(Item& it, int32_t idx);

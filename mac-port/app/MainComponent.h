@@ -2,6 +2,7 @@
 // 메인 화면 (Open WebUI 풍): 왼쪽 사이드바(프로젝트·트랙), 위 막대(합성 방식·저장·내보내기),
 // 가운데 피치 편집 화면 또는 첫 화면, 아래 떠 있는 둥근 조작 막대(도구·재생).
 #include <juce_gui_extra/juce_gui_extra.h>
+#include "EditOps.h"
 #include "PitchEditor.h"
 #include "Session.h"
 #include "Theme.h"
@@ -50,6 +51,11 @@ private:
     void showVibratoPanel(juce::Component& anchor);
     void showEditMenu();
     void runEditCommand(int id);
+    void showItemMenu();
+    void runFileCommand(int id);
+    void applyCommandResult(int id, editops::Context& c);
+    void showCommandResult(int id, const editops::Context& c);
+    editops::Context makeEditContext();
     juce::Rectangle<int> contentArea() const;
     juce::Rectangle<int> composerArea() const;
     std::vector<juce::Rectangle<int>> suggestionCards() const;
@@ -62,7 +68,7 @@ private:
 
     ui::IconButton sidebarToggle{ui::T("사이드바"), ui::icon::sidebar()};
     juce::ComboBox synthBox, paramBox;
-    juce::TextButton saveButton, exportButton, metroButton, editButton;
+    juce::TextButton saveButton, exportButton, metroButton, editButton, itemButton;
     juce::Slider tempoSlider;
 
     bool sidebarOpen = true;
