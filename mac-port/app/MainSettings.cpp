@@ -272,6 +272,7 @@ void MainComponent::loadMoreSettings() {
     v.backgroundPos = i("bgPos", 0, 0, 9);
     backgroundFile = settings->getValue("bgFile");
     clearPit = b("clearPit", true);
+    pitch.clearPit = clearPit;
     relativePaths = b("relativePaths", false);
     s.initialTracks = i("initialTracks", 1, 1, 64);
     showTimeline = b("showTimeline", true);
@@ -282,6 +283,7 @@ void MainComponent::loadMoreSettings() {
     timeline.measureGrid = b("tlMeasure", true);
     timeline.secondGrid = b("tlSecond", false);
     timeline.autoScroll = b("tlAutoScroll", true);
+    s.repeat = b("repeat", true);
     const auto wm = juce::StringArray::fromTokens(settings->getValue("wheelMods"), ",", "");
     if (wm.size() == 8)
         for (int k = 0; k < 8; ++k) v.wheelMods[k / 4][k % 4] = juce::jlimit(0, 7, wm[k].getIntValue());
@@ -289,7 +291,7 @@ void MainComponent::loadMoreSettings() {
     if (cs.size() == 14)
         for (int k = 0; k < 14; ++k) v.colours[k] = juce::Colour((juce::uint32)cs[k].getHexValue64());
     shortcuts.clear();
-    if (!settings->containsKey("shortcutsVer")) setDefaultShortcuts();   // 처음이면 원본 기본값, 예전 사용자 설정은 그 위에
+    setDefaultShortcuts(settings->getIntValue("shortcutsVer", 0));   // 처음이면 원본 기본값, 예전 사용자 설정은 그 위에
     for (const auto& tok : juce::StringArray::fromTokens(settings->getValue("shortcuts"), "|", "")) {
         const int id = tok.upToFirstOccurrenceOf("=", false, false).getIntValue();
         const auto kp = juce::KeyPress::createFromDescription(tok.fromFirstOccurrenceOf("=", false, false));
@@ -334,7 +336,8 @@ void MainComponent::saveMoreSettings() {
     settings->setValue("wheelMods", wm.joinIntoString(","));
     settings->setValue("colours", cs.joinIntoString(","));
     settings->setValue("shortcuts", sc.joinIntoString("|"));
-    settings->setValue("shortcutsVer", 1);
+    settings->setValue("shortcutsVer", 2);
+    settings->setValue("repeat", s.repeat.load());
 }
 
 void MainComponent::applyViewSettings() {
@@ -399,6 +402,7 @@ void MainComponent::showPreferences() {
         vv.autoScroll = sel("scroll") == 1;
         vv.autoScrollMode = sel("scrollmode");
         clearPit = sel("clearpit") == 1;
+        pitch.clearPit = clearPit;
         vv.tiltWheel = sel("tilt") == 1;
         s.undoLimit = (size_t)juce::jlimit(10, 1000, dd->getTextEditorContents("undo").getIntValue());
         editDialog.reset();
@@ -502,7 +506,7 @@ void MainComponent::showShortcutEditor() {
 
 // 원본 start.txt f0028 표 (명령 번호, 기본 키, 쓰이는 창). Ctrl → 맥에서는 ⌘.
 // 맥 시스템이 먼저 가져가는 ⌘Q(종료)·⌘M(최소화)는 ⌘⌥Q·⌘⌥M 으로 옮긴다. Ctrl+Tab 은 맥에서도 Control+Tab.
-void MainComponent::setDefaultShortcuts() {
+void MainComponent::setDefaultShortcuts(int fromVer) {
     using KP = juce::KeyPress;
     const int C = juce::ModifierKeys::commandModifier;
 #if JUCE_MAC
@@ -510,6 +514,15 @@ void MainComponent::setDefaultShortcuts() {
 #else
     const int CQ = C;
 #endif
+    auto add = [&](int id, int code, int mods = 0) {   // 판 2 에서 더한 키: 사용자가 이미 정한 명령은 그대로
+        if (fromVer < 2 && shortcuts.find(id) == shortcuts.end()) shortcuts[id] = KP(code, juce::ModifierKeys(mods), 0);
+    };
+    // 타이밍·*PIT·HEQ (판 2)
+    add(258, 'T', C); add(259, 'W', C); add(260, 'D', C); add(262, KP::deleteKey); add(263, 'Q', CQ);
+    add(265, 'U', C); add(267, 'I', C); add(268, 'M', CQ); add(269, 'E', C);
+    add(270, KP::deleteKey); add(271, 'F', C); add(272, 'T', C); add(273, 'E', C); add(274, 'P', C);
+    add(287, KP::deleteKey); add(288, 'F', C); add(289, 'T', C);
+    if (fromVer >= 1) return;
     auto key = [&](int id, int code, int mods = 0) { shortcuts[id] = KP(code, juce::ModifierKeys(mods), 0); };
     // 어디서나 (원본 v812 = 32755)
     key(10001, 'N', C);   // 1 새 프로젝트

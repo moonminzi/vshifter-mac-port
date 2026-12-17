@@ -29,6 +29,9 @@ const PitchEditor::ParamInfo kInfo[] = {
     {"숨소리", "숨 섞인 소리 (+ 많게, - 적게)", -100, 100, 0, 10, 1, "%"},
     {"밝기", "고음역 강조 (+ 밝게, - 어둡게)", -100, 100, 0, 10, 1, "%"},
     {"명료도", "또렷함 (+ 또렷하게, - 흐리게)", -100, 100, 0, 10, 1, "%"},
+    {"타이밍", "세로선(제어점)을 좌우로 끌어 발음 시점을 옮깁니다. Shift: 뒤쪽 제어점도 함께, Ctrl/⌘: 늘이지 않고 통째로 밀기", 0, 12700, 0, 100, 10, "cent"},
+    {"*PIT", "분석된 원래 피치(오검출)를 고칩니다. 흐린 선은 분석 후보", 0, 12700, 0, 100, 10, "cent"},
+    {"HEQ", "배음 EQ 적용량 (+ 강하게, - 반대로)", -100, 100, 0, 10, 1, "%"},
 };
 } // namespace
 
@@ -85,6 +88,9 @@ int PitchEditor::editMode() const {
     case Param::Bright: return 8;
     case Param::Clear: return 9;
     case Param::Voicing: return 11;
+    case Param::Timing: return 5;
+    case Param::OrgPitch: return 6;
+    case Param::Heq: return 10;
     default: return 0;
     }
 }
@@ -98,6 +104,8 @@ juce::Colour PitchEditor::editColour() const {
     case Param::Breath: return view.colours[9];
     case Param::Bright: return view.colours[10];
     case Param::Clear: return view.colours[11];
+    case Param::Timing: return view.colours[7];
+    case Param::Heq: return view.colours[12];
     default: return view.colours[1];
     }
 }
@@ -124,7 +132,7 @@ void PitchEditor::scrollToProjectSample(double sample) {
     if (!cur()) return;
     const double f = projectToFrame(item, sample);
     if (f < 0) return;
-    frameLeft = f;
+    frameLeft = o2e(f);
     clampView();
     lastScrollReport = frameLeft;   // 되돌려 알리지 않는다
     repaint();
@@ -169,8 +177,41 @@ juce::Rectangle<float> PitchEditor::lane() const {
     return r;
 }
 
-float PitchEditor::xOf(double frame) const { return plot().getX() + (float)((frame - frameLeft) * pxPerFrame); }
-double PitchEditor::frameAt(float x) const { return frameLeft + (x - plot().getX()) / pxPerFrame; }
+// 원본 편집 창은 가로축이 편집 후 시각 (cf0066: 원음 위치 → 편집 위치). 타이밍을 고치면 그래프가 따라 늘고 준다
+double PitchEditor::o2e(double f) const {
+    auto* it = cur();
+    if (!it || it->time.size() < 2 || it->hdr.sampFreq <= 0 || it->hdr.ctrlPntPs <= 0) return f;
+    const double k = (double)it->hdr.sampFreq / it->hdr.ctrlPntPs;
+    const double lastO = it->time.back().org / k;
+    if (f <= 0.0) return f;
+    if (f >= lastO) return it->time.back().edt / k + (f - lastO);
+    return it->orgToEdit(f * k, &segO2E) / k;
+}
+
+double PitchEditor::e2o(double f) const {
+    auto* it = cur();
+    if (!it || it->time.size() < 2 || it->hdr.sampFreq <= 0 || it->hdr.ctrlPntPs <= 0) return f;
+    const double k = (double)it->hdr.sampFreq / it->hdr.ctrlPntPs;
+    const double lastE = it->time.back().edt / k;
+    if (f <= 0.0) return f;
+    if (f >= lastE) return it->time.back().org / k + (f - lastE);
+    return it->editToOrg(f * k, &segE2O) / k;
+}
+
+double PitchEditor::editFrames() const {
+    auto* it = cur();
+    if (!it) return 0.0;
+    return juce::jmax((double)it->ctrl.size(), o2e((double)it->ctrl.size()));
+}
+
+float PitchEditor::xOfEditSample(double edt) const {
+    auto* it = cur();
+    const double k = it && it->hdr.ctrlPntPs > 0 ? (double)it->hdr.sampFreq / it->hdr.ctrlPntPs : 1.0;
+    return plot().getX() + (float)((edt / k - frameLeft) * pxPerFrame);
+}
+
+float PitchEditor::xOf(double frame) const { return plot().getX() + (float)((o2e(frame) - frameLeft) * pxPerFrame); }
+double PitchEditor::frameAt(float x) const { return e2o(frameLeft + (x - plot().getX()) / pxPerFrame); }
 float PitchEditor::yOf(double cent) const { return plot().getY() + (float)((centTop - cent) * pxPerCent); }
 double PitchEditor::centAt(float y) const { return centTop - (y - plot().getY()) / pxPerCent; }
 
@@ -248,7 +289,7 @@ void PitchEditor::fitView() {
     auto* it = cur();
     const auto p = plot();
     if (!it || p.getWidth() < 10 || p.getHeight() < 10) { repaint(); return; }
-    const int n = juce::jmax(1, (int)it->ctrl.size());
+    const double n = juce::jmax(1.0, editFrames());
     pxPerFrame = juce::jlimit(0.02, kMaxPx, (double)p.getWidth() / n);
     frameLeft = 0.0;
     int lo = 99999, hi = -1;
@@ -264,7 +305,7 @@ void PitchEditor::fitView() {
 void PitchEditor::clampView() {
     auto* it = cur();
     const auto p = plot();
-    const double n = it ? (double)it->ctrl.size() : 0.0;
+    const double n = it ? editFrames() : 0.0;
     const double visF = p.getWidth() / pxPerFrame;
     frameLeft = juce::jlimit(-visF * 0.25, juce::jmax(0.0, n - visF * 0.75), frameLeft);
     const double visC = p.getHeight() / pxPerCent;
@@ -272,7 +313,7 @@ void PitchEditor::clampView() {
 }
 
 void PitchEditor::zoomTime(double factor, float aroundX) {
-    const double f = frameAt(aroundX);
+    const double f = frameLeft + (aroundX - plot().getX()) / pxPerFrame;   // 편집 후 프레임
     pxPerFrame = juce::jlimit(0.02, kMaxPx, pxPerFrame * factor);
     frameLeft = f - (aroundX - plot().getX()) / pxPerFrame;
     clampView();
@@ -300,16 +341,16 @@ void PitchEditor::timerCallback() {
         const auto p = plot();
         const float x = xOf(pf);
         if (view.autoScrollMode == 2) {   // 항상 가운데
-            frameLeft = pf - p.getWidth() * 0.5 / pxPerFrame;
+            frameLeft = o2e(pf) - p.getWidth() * 0.5 / pxPerFrame;
             clampView();
         } else if (x > p.getRight() - 40 || x < p.getX()) {
-            double to = pf - 40.0 / pxPerFrame;   // 한 페이지씩
+            double to = o2e(pf) - 40.0 / pxPerFrame;   // 한 페이지씩
             if (view.autoScrollMode == 1 && s.tempo() > 0 && cur()) {   // 한 소절씩: 소절 머리를 왼쪽 끝에
                 const double bar = s.sampleRate() * 60.0 / s.tempo() * juce::jmax(1, (int)s.project().hdr.beatNum);
                 const double ps = frameToProject(item, pf);
                 const double head = std::floor(ps / bar) * bar;
                 const double hf = projectToFrame(item, head);
-                if (hf >= 0) to = hf;
+                if (hf >= 0) to = o2e(hf);
             }
             frameLeft = to;
             clampView();
@@ -317,7 +358,9 @@ void PitchEditor::timerCallback() {
     }
     if (onScrolled && cur() && std::abs(frameLeft - lastScrollReport) > 1e-6) {
         lastScrollReport = frameLeft;
-        onScrolled(frameToProject(item, juce::jmax(0.0, frameLeft)));
+        auto* it = cur();
+        const double k = it->hdr.ctrlPntPs > 0 ? (double)it->hdr.sampFreq / it->hdr.ctrlPntPs : 1.0;
+        onScrolled(s.project().prjItems[item].offset + juce::jmax(0.0, frameLeft) * k);
     }
     if (pf != lastPlayFrame || s.isPlaying()) { lastPlayFrame = pf; repaint(); }
 }
@@ -335,6 +378,9 @@ double PitchEditor::valueAtFrame(int f) const {
     case Param::Breath:   return c.breathiness / 100.0;
     case Param::Bright:   return c.brightness / 100.0;
     case Param::Clear:    return c.clearness / 100.0;
+    case Param::Timing:   return c.pitEdit;
+    case Param::OrgPitch: return c.pitOrg;
+    case Param::Heq:      return c.heq / 100.0;
     case Param::Count:    break;
     }
     return 0.0;
@@ -342,7 +388,8 @@ double PitchEditor::valueAtFrame(int f) const {
 
 double PitchEditor::originalAtFrame(int f) const {
     const auto& c = cur()->ctrl[(size_t)f];
-    if (param == Param::Pitch) return c.pitOrg;
+    if (param == Param::Pitch || param == Param::Timing) return c.pitOrg;
+    if (param == Param::OrgPitch) return c.pitAnalyze[0] > 0 ? c.pitAnalyze[0] : c.pitOrg;
     if (param == Param::Voicing) return c.fixOrg == 0 ? 1.0 : 0.0;
     return info(param).def;
 }
@@ -377,6 +424,12 @@ void PitchEditor::setValueAtFrame(int f, double v) {
     case Param::Breath:   c.breathiness = clampI16(v * 100.0, -10000, 10000); break;
     case Param::Bright:   c.brightness = clampI16(v * 100.0, -10000, 10000); break;
     case Param::Clear:    c.clearness = clampI16(v * 100.0, -10000, 10000); break;
+    case Param::OrgPitch:   // 원본 270~274 (setPitOrg): 설정 clearPit 이면 편집 피치도 같이
+        c.pitOrg = clampCent(v);
+        if (clearPit) c.pitEdit = c.pitOrg;
+        break;
+    case Param::Heq:      c.heq = clampI16(v * 100.0, -10000, 10000); break;
+    case Param::Timing:   break;   // 타이밍은 제어점으로 (mouseDown)
     case Param::Count:    break;
     }
 }
@@ -405,8 +458,9 @@ void PitchEditor::paint(juce::Graphics& g) {
                 g.drawVerticalLine((int)x1, p.getY(), p.getBottom());
             }
             if (isPitch()) {
-                if (view.notesAllTools || tool == Tool::Note) paintNotes(g, p);
+                if (param == Param::Pitch && (view.notesAllTools || tool == Tool::Note)) paintNotes(g, p);
                 paintCurves(g, p, 1.0f);
+                if (param == Param::Timing) paintTiming(g, p);
             } else {
                 paintValueCurve(g, p);
             }
@@ -486,13 +540,13 @@ void PitchEditor::paintGrid(juce::Graphics& g, juce::Rectangle<float> p) {
     if ((view.measureGrid || s.metronome) && s.tempo() > 0 && it->hdr.sampFreq > 0) {
         const double beat = s.sampleRate() * 60.0 / s.tempo();
         const double off = s.project().prjItems[item].offset;
-        const double e0 = juce::jmax(0.0, it->orgToEdit(juce::jmax(0.0, frameLeft) * it->hdr.sampFreq / it->hdr.ctrlPntPs));
+        const double e0 = juce::jmax(0.0, frameLeft * it->hdr.sampFreq / it->hdr.ctrlPntPs);
         const int beatNum = juce::jmax(1, (int)s.project().hdr.beatNum);
         for (int k = juce::jmax(0, (int)((off + e0) / beat)); ; ++k) {
             const double e = k * beat - off;
             if (e < 0) continue;
             if (e > it->editSample()) break;
-            const float x = xOf(it->editToOrg(e) * it->hdr.ctrlPntPs / it->hdr.sampFreq);
+            const float x = xOfEditSample(e);
             if (x > p.getRight()) break;
             g.setColour(juce::Colours::white.withAlpha(k % beatNum == 0 ? 0.10f : 0.045f));
             g.drawVerticalLine((int)x, p.getY(), p.getBottom());
@@ -506,7 +560,7 @@ void PitchEditor::paintGrid(juce::Graphics& g, juce::Rectangle<float> p) {
     const double t0 = std::floor(frameLeft / fps / step) * step;
     g.setColour(juce::Colours::white.withAlpha(0.035f));
     for (double t = t0; ; t += step) {
-        const float x = xOf(t * fps);
+        const float x = p.getX() + (float)((t * fps - frameLeft) * pxPerFrame);   // 편집 후 시각
         if (x > p.getRight()) break;
         if (x >= p.getX()) g.drawVerticalLine((int)x, p.getY(), p.getBottom());
     }
@@ -548,7 +602,7 @@ void PitchEditor::paintRuler(juce::Graphics& g, juce::Rectangle<float> r) {
     const double fsP = juce::jmax(1, s.sampleRate());
     auto timeOfFrame = [&](double f) { return view.itemTime ? f / fps : frameToProject(item, f) / fsP; };
     auto frameOfTime = [&](double t) { return view.itemTime ? t * fps : projectToFrame(item, t * fsP); };
-    const double t0 = std::floor(timeOfFrame(juce::jmax(0.0, frameLeft)) / step) * step;
+    const double t0 = std::floor(timeOfFrame(juce::jmax(0.0, frameAt(r.getX()))) / step) * step;
     const double tEnd = timeOfFrame(juce::jmax(0.0, frameAt(r.getRight()))) + step;
     for (double t = t0; t <= tEnd; t += step) {
         const double fr = frameOfTime(t);
@@ -722,8 +776,10 @@ void PitchEditor::paintSpectrum(juce::Graphics& g, juce::Rectangle<float> p) {
     auto sp = s.spectrum(item);
     if (!sp || sp->frames <= 0) return;
     const int w = juce::jmax(1, (int)p.getWidth()), h = juce::jmax(1, (int)p.getHeight());
-    const juce::String key = juce::String::formatted("%p|%d|%d|%.6f|%.6f|%.6f|%.6f|%.3f", (const void*)sp.get(), w, h, frameLeft,
-                                                     pxPerFrame, centTop, pxPerCent, sp->ratio);
+    double tsum = 0.0;
+    if (auto* it = cur()) for (const auto& t : it->time) tsum += t.edt * 1.000001 + t.org;
+    const juce::String key = juce::String::formatted("%p|%d|%d|%.6f|%.6f|%.6f|%.6f|%.3f|%.3f", (const void*)sp.get(), w, h, frameLeft,
+                                                     pxPerFrame, centTop, pxPerCent, sp->ratio, tsum);
     if (key != spectrumKey || !spectrumImage.isValid()) {
         spectrumKey = key;
         spectrumImage = juce::Image(juce::Image::ARGB, w, h, true);
@@ -831,7 +887,7 @@ void PitchEditor::paintLayers(juce::Graphics& g, juce::Rectangle<float> p) {
                 if (a < 0 || b <= a) continue;
                 const float h = juce::jmax(5.0f, (float)(100.0 * pxPerCent * 0.6));
                 g.setColour(tint.withAlpha(0.35f));
-                g.drawRoundedRectangle(juce::Rectangle<float>(xOf(a), yOf(nd.pitch) - h * 0.5f, (float)((b - a) * pxPerFrame), h), 3.0f, 1.0f);
+                g.drawRoundedRectangle(juce::Rectangle<float>(xOf(a), yOf(nd.pitch) - h * 0.5f, xOf(b) - xOf(a), h), 3.0f, 1.0f);
             }
         }
     }
@@ -853,7 +909,7 @@ void PitchEditor::paintClipboard(juce::Graphics& g, juce::Rectangle<float> p) {
         if (!editops::clipboardValue(mode, edtSec(frameAt(x)) - t0, v, voiced) || !voiced) { open = false; continue; }
         float y;
         switch (param) {
-        case Param::Pitch: if (v <= 0) { open = false; continue; } y = yOf(v); break;
+        case Param::Pitch: case Param::OrgPitch: if (v <= 0) { open = false; continue; } y = yOf(v); break;
         case Param::Voicing: y = yOfValue(v == 0 ? 1.0 : 0.0); break;
         case Param::Volume: case Param::Pan: y = yOfValue(v * 100.0); break;
         case Param::Dynamics: {
@@ -862,7 +918,7 @@ void PitchEditor::paintClipboard(juce::Graphics& g, juce::Rectangle<float> p) {
             y = yOfValue(org != 0.0 ? v / org * 100.0 : 100.0);
             break;
         }
-        case Param::Breath: case Param::Bright: case Param::Clear: y = yOfValue(v / 100.0); break;
+        case Param::Breath: case Param::Bright: case Param::Clear: case Param::Heq: y = yOfValue(v / 100.0); break;
         default: y = yOfValue(v); break;
         }
         if (!open) { path.startNewSubPath(x, y); open = true; }
@@ -994,7 +1050,7 @@ int PitchEditor::noteAt(juce::Point<float> pt) const {
 void PitchEditor::paintNotes(juce::Graphics& g, juce::Rectangle<float> p) {
     if (drag == Drag::Note && noteB > noteA) {
         const float h = juce::jmax(6.0f, (float)(100.0 * pxPerCent * 0.78));
-        auto box = juce::Rectangle<float>(xOf(noteA), yOf(noteCent) - h * 0.5f, (float)((noteB - noteA) * pxPerFrame), h);
+        auto box = juce::Rectangle<float>(xOf(noteA), yOf(noteCent) - h * 0.5f, xOf(noteB) - xOf(noteA), h);
         g.setColour(col::accent2.withAlpha(0.35f));
         g.fillRoundedRectangle(box, 4.0f);
         g.setColour(col::accent2);
@@ -1029,13 +1085,14 @@ void PitchEditor::paintCurves(juce::Graphics& g, juce::Rectangle<float> p, float
     const int fa = juce::jmax(0, (int)std::floor(frameAt(p.getX())) - 1);
     const int fb = juce::jmin(n, (int)std::ceil(frameAt(p.getRight())) + 2);
     const int step = juce::jmax(1, (int)(0.5 / pxPerFrame));
-    auto build = [&](bool editedCurve) {
+    // kind: 0 원래 피치 1 편집 피치 2 분석 후보 (*PIT 편집 때)
+    auto build = [&](int kind) {
         juce::Path path;
         bool open = false;
         for (int f = fa; f < fb; f += step) {
             const auto& c = it->ctrl[(size_t)f];
-            const bool voiced = editedCurve ? c.fixEdit == 0 : c.fixOrg == 0;
-            const int cent = editedCurve ? c.pitEdit : c.pitOrg;
+            const bool voiced = kind == 1 ? c.fixEdit == 0 : kind == 0 ? c.fixOrg == 0 : true;
+            const int cent = kind == 1 ? c.pitEdit : kind == 0 ? c.pitOrg : c.pitAnalyze[0];
             if (!voiced || cent <= 0) { open = false; continue; }
             const float x = xOf(f + 0.5), y = yOf(cent);
             if (!open) { path.startNewSubPath(x, y); open = true; }
@@ -1044,14 +1101,103 @@ void PitchEditor::paintCurves(juce::Graphics& g, juce::Rectangle<float> p, float
         return path;
     };
     const juce::PathStrokeType thin(1.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
-    g.setColour(view.colours[0].withMultipliedAlpha(alpha));
-    g.strokePath(build(false), thin);
-    const auto e = build(true);
+    const bool orgEdit = param == Param::OrgPitch;
+    if (orgEdit) {   // *PIT: 분석 후보(흐린) · 편집 피치(흐린) 위에 원래 피치를 굵게
+        g.setColour(view.colours[8].withMultipliedAlpha(alpha));
+        g.strokePath(build(2), thin);
+        g.setColour(view.colours[0].withMultipliedAlpha(alpha));
+        g.strokePath(build(1), thin);
+    } else {
+        g.setColour(view.colours[0].withMultipliedAlpha(alpha));
+        g.strokePath(build(0), thin);
+    }
+    const auto e = build(orgEdit ? 0 : 1);
     const auto ec = view.colours[1];
     g.setColour(ec.withAlpha(0.18f * alpha));
     g.strokePath(e, juce::PathStrokeType(view.lineWidth + 3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     g.setColour(ec.withMultipliedAlpha(alpha));
     g.strokePath(e, juce::PathStrokeType(view.lineWidth, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+}
+
+// 원본 TIME 편집: 제어점마다 세로선 (편집 후 위치). 구간마다 늘인 비율을 옅은 색으로
+void PitchEditor::paintTiming(juce::Graphics& g, juce::Rectangle<float> p) {
+    auto* it = cur();
+    const int n = (int)it->time.size();
+    if (n < 2) return;
+    const double k = it->hdr.ctrlPntPs > 0 ? (double)it->hdr.sampFreq / it->hdr.ctrlPntPs : 1.0;
+    for (int i = 0; i + 1 < n; ++i) {
+        const auto& a = it->time[(size_t)i];
+        const auto& b = it->time[(size_t)i + 1];
+        const double dOrg = b.org - a.org, dEdt = b.edt - a.edt;
+        if (dOrg <= 0 || dEdt <= 0) continue;
+        const double r = std::log2(dEdt / dOrg);
+        if (std::abs(r) < 0.02) continue;
+        const float x0 = xOfEditSample(a.edt), x1 = xOfEditSample(b.edt);
+        if (x1 < p.getX() || x0 > p.getRight()) continue;
+        g.setColour((r > 0 ? juce::Colour(0xffff8a65) : juce::Colour(0xff7aa2ff)).withAlpha((float)juce::jmin(0.16, std::abs(r) * 0.12)));
+        g.fillRect(juce::Rectangle<float>(x0, p.getY(), x1 - x0, p.getHeight() - kWaveH));
+    }
+    const auto c = view.colours[7];
+    for (int i = 0; i < n; ++i) {
+        const auto& t = it->time[(size_t)i];
+        const float x = xOfEditSample(t.edt);
+        if (x < p.getX() - 2 || x > p.getRight() + 2) continue;
+        const int fr = (int)(t.org / k + 0.5);
+        const bool sel = hasSelection() && fr >= selStart && fr <= selEnd;
+        const bool hot = i == timeHot || (drag == Drag::Time && i >= timeFirst && i <= timeLast);
+        g.setColour(c.withAlpha(hot ? 1.0f : sel ? 0.85f : 0.55f));
+        g.fillRect(juce::Rectangle<float>(x - (hot ? 1.0f : 0.5f), p.getY(), hot ? 2.0f : 1.0f, p.getHeight()));
+        juce::Path tri;
+        tri.addTriangle(x - 4, p.getY(), x + 4, p.getY(), x, p.getY() + 6);
+        g.fillPath(tri);
+    }
+}
+
+int PitchEditor::timeCtrlAt(float x) const {
+    auto* it = cur();
+    if (!it) return -1;
+    for (int i = (int)it->time.size() - 1; i >= 1; --i)
+        if (std::abs(xOfEditSample(it->time[(size_t)i].edt) - x) <= 5.0f) return i;
+    return -1;
+}
+
+// 원본 prm1300 == 5: 끈 만큼(샘플) 제어점의 편집 위치를 옮긴다.
+// Shift: 뒤쪽 제어점도 모두. Ctrl: 양옆 구간 비율대로 원음 위치도 같이 옮겨 늘이지 않고 민다 (처음·끝 제어점이 끼면 늘이기)
+void PitchEditor::applyTimeDrag(float x, const juce::ModifierKeys& mods) {
+    auto* it = cur();
+    const int n = (int)timeBase.size();
+    if (!it || n < 2 || timeFirst < 1 || (int)it->time.size() != n) return;
+    const double k = it->hdr.ctrlPntPs > 0 ? (double)it->hdr.sampFreq / it->hdr.ctrlPntPs : 1.0;
+    int d = (int)std::lround((x - dragStartPos.x) / pxPerFrame * k);
+    d = juce::jmax(d, (int)(timeBase[(size_t)timeFirst - 1].edt - timeBase[(size_t)timeFirst].edt));
+    const int last = mods.isShiftDown() ? n - 1 : timeLast;
+    auto t = timeBase;
+    const bool slide = (mods.isCommandDown() || mods.isCtrlDown()) && timeFirst != 0 && last != n - 1;
+    for (int i = timeFirst; i <= last; ++i) {
+        t[(size_t)i].edt += d;
+        if (!slide) continue;
+        double ratio = 1.0;
+        const auto& a = d < 0 ? timeBase[(size_t)i - 1] : timeBase[(size_t)i];
+        const auto& b = d < 0 ? timeBase[(size_t)i] : timeBase[(size_t)i + 1];
+        if (b.edt - a.edt > 0.0) ratio = (b.org - a.org) / (b.edt - a.edt);
+        t[(size_t)i].org += (double)(int)(ratio * d);
+    }
+    for (int i = n - 2; i >= 0; --i) {
+        if (i < timeFirst || i > last) continue;
+        if (t[(size_t)i].org >= t[(size_t)i + 1].org) t[(size_t)i].org = t[(size_t)i + 1].org - 1.0;
+        if (t[(size_t)i].edt >= t[(size_t)i + 1].edt) t[(size_t)i].edt = t[(size_t)i + 1].edt - 1.0;
+    }
+    for (int i = 1; i < n; ++i) {
+        if (i < timeFirst || i > last) continue;
+        if (t[(size_t)i].org <= t[(size_t)i - 1].org) t[(size_t)i].org = t[(size_t)i - 1].org + 1.0;
+        if (t[(size_t)i].edt <= t[(size_t)i - 1].edt) t[(size_t)i].edt = t[(size_t)i - 1].edt + 1.0;
+    }
+    {
+        const juce::ScopedLock sl(s.lock);
+        for (int i = 1; i < n; ++i) it->time[(size_t)i] = t[(size_t)i];
+        vslib::UpdateRhythmTimeCtrl(*it);
+    }
+    if (d != lastTimeDelta) { lastTimeDelta = d; s.refreshAhead(); }
 }
 
 void PitchEditor::paintValueCurve(juce::Graphics& g, juce::Rectangle<float> p) {
@@ -1143,7 +1289,7 @@ void PitchEditor::edited() {
 
 void PitchEditor::nudgeSelection(int direction, bool fine) {
     auto* it = cur();
-    if (!it || s.busy.isNotEmpty() || param == Param::Voicing) return;
+    if (!it || s.busy.isNotEmpty() || param == Param::Voicing || param == Param::Timing) return;
     const double d = direction * (fine ? info(param).fine : info(param).step);
     int a, b;
     selectionRange(a, b);
@@ -1186,6 +1332,7 @@ void PitchEditor::resetSelection() {
             switch (param) {
             case Param::Pitch:    c.pitEdit = c.pitOrg; c.fixEdit = c.fixOrg; break;
             case Param::Voicing:  c.fixEdit = c.fixOrg; if (c.fixEdit == 0 && c.pitEdit <= 0) c.pitEdit = c.pitOrg; break;
+            case Param::Timing:   break;
             default:              setValueAtFrame(f, originalAtFrame(f)); break;
             }
         }
@@ -1266,16 +1413,21 @@ void PitchEditor::updateCursor() {
     if (drag == Drag::Pan) { setMouseCursor(juce::MouseCursor::DraggingHandCursor); return; }
     const auto p = plot();
     if (!p.contains(hover)) { setMouseCursor(juce::MouseCursor::NormalCursor); return; }
+    if (param == Param::Timing) {
+        setMouseCursor(timeHot >= 0 || drag == Drag::Time ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+        return;
+    }
     if (tool != Tool::Select) { setMouseCursor(juce::MouseCursor::CrosshairCursor); return; }
     const double f = frameAt(hover.x);
     const bool inSel = hasSelection() && f >= selStart && f < selEnd;
-    const bool onNote = isPitch() && noteAt(hover) >= 0;
+    const bool onNote = param == Param::Pitch && noteAt(hover) >= 0;
     setMouseCursor((inSel && param != Param::Voicing) || onNote ? juce::MouseCursor::UpDownResizeCursor
                                                                 : juce::MouseCursor::NormalCursor);
 }
 
 void PitchEditor::mouseMove(const juce::MouseEvent& e) {
     hover = e.position;
+    timeHot = param == Param::Timing && !e.mods.isAltDown() && plot().contains(e.position) ? timeCtrlAt(e.position.x) : -1;
     updateCursor();
     repaint();
 }
@@ -1318,6 +1470,33 @@ void PitchEditor::mouseDown(const juce::MouseEvent& e) {
         return;
     }
     if (!p.contains(e.position) || s.busy.isNotEmpty()) return;
+    if (param == Param::Timing) {   // 원본 TIME: 제어점을 잡으면 옮기기, 그 밖은 구간 선택
+        const int hot = timeCtrlAt(e.position.x);
+        if (hot >= 1) {
+            const double k = it->hdr.ctrlPntPs > 0 ? (double)it->hdr.sampFreq / it->hdr.ctrlPntPs : 1.0;
+            timeFirst = timeLast = hot;
+            if (hasSelection()) {   // 잡은 제어점이 선택 안이면 선택 안 제어점 모두
+                int a = -1, b = -1;
+                for (int i = 1; i < (int)it->time.size(); ++i) {
+                    const int fr = (int)(it->time[(size_t)i].org / k + 0.5);
+                    if (fr >= selStart && fr <= selEnd) { if (a < 0) a = i; b = i; }
+                }
+                if (a >= 0 && hot >= a && hot <= b) { timeFirst = a; timeLast = b; }
+            }
+            s.pushUndo(item);
+            timeBase = it->time;
+            lastTimeDelta = 0;
+            drag = Drag::Time;
+            updateCursor();
+            repaint();
+            return;
+        }
+        drag = Drag::Select;
+        anchorFrame = juce::jlimit(0, (int)it->ctrl.size(), (int)std::lround(f));
+        selStart = selEnd = anchorFrame;
+        repaint();
+        return;
+    }
     const bool semis = isPitch() && (e.mods.isShiftDown() || view.semitoneDraw);
     if (tool == Tool::Draw) {
         drag = Drag::Draw;
@@ -1342,7 +1521,7 @@ void PitchEditor::mouseDown(const juce::MouseEvent& e) {
         return;
     }
     if (tool == Tool::Note) {   // 원본 150 노트 도구: 끌어서 노트를 만든다 (반음 격자)
-        if (!isPitch()) return;
+        if (param != Param::Pitch) return;
         drag = Drag::Note;
         noteA = noteB = lineA = juce::jlimit(0, (int)it->ctrl.size(), (int)std::lround(f));
         noteCent = std::round(centAt(e.position.y) / 100.0) * 100.0;
@@ -1351,7 +1530,7 @@ void PitchEditor::mouseDown(const juce::MouseEvent& e) {
     }
     const bool inSel = hasSelection() && f >= selStart && f < selEnd;
     int note = -1;
-    if (!inSel && isPitch()) note = noteAt(e.position);
+    if (!inSel && param == Param::Pitch) note = noteAt(e.position);
     if (note >= 0) {   // 노트를 잡으면 그 노트를 선택하고 바로 옮기기
         const auto boxes = noteBoxes();
         selStart = boxes[(size_t)note].start;
@@ -1389,6 +1568,9 @@ void PitchEditor::mouseDrag(const juce::MouseEvent& e) {
         break;
     case Drag::Seek:
         seekToFrame(f);
+        break;
+    case Drag::Time:
+        applyTimeDrag(e.position.x, e.mods);
         break;
     case Drag::Draw: {
         const int fr = (int)std::floor(f);
@@ -1459,7 +1641,8 @@ void PitchEditor::mouseUp(const juce::MouseEvent& e) {
     auto* it = cur();
     const Drag d = drag;
     drag = Drag::None;
-    if (d == Drag::Draw || d == Drag::Move || d == Drag::Line) edited();
+    if (d == Drag::Draw || d == Drag::Move || d == Drag::Line || d == Drag::Time) edited();
+    if (d == Drag::Time) { timeBase.clear(); timeFirst = timeLast = -1; }
     if (d == Drag::Note && it && noteB - noteA >= 2) {
         s.pushUndo(item);
         {
@@ -1478,13 +1661,13 @@ void PitchEditor::mouseUp(const juce::MouseEvent& e) {
 }
 
 void PitchEditor::mouseDoubleClick(const juce::MouseEvent& e) {
-    if (isPitch() && cur() && tool == Tool::Note) {   // 노트 도구: 노트를 두 번 누르면 지운다
+    if (param == Param::Pitch && cur() && tool == Tool::Note) {   // 노트 도구: 노트를 두 번 누르면 지운다
         auto* it = cur();
         const float h = juce::jmax(6.0f, (float)(100.0 * pxPerCent * 0.78));
         for (int i = 0; i < it->hdr.nNote; ++i) {
             vslib::NoteData nd{};
             if (vslib::GetNoteData(*it, i, &nd) != vslib::kOk) continue;
-            const auto box = juce::Rectangle<float>(xOf(nd.start), yOf(nd.pitch) - h * 0.5f, (float)(nd.length * pxPerFrame), h);
+            const auto box = juce::Rectangle<float>(xOf(nd.start), yOf(nd.pitch) - h * 0.5f, xOf(nd.start + nd.length) - xOf(nd.start), h);
             const auto boxes = noteBoxes();
             bool hit = box.expanded(0, 3).contains(e.position);
             for (const auto& b : boxes) if (b.start == nd.start && b.box.expanded(0, 3).contains(e.position)) hit = true;
@@ -1500,7 +1683,7 @@ void PitchEditor::mouseDoubleClick(const juce::MouseEvent& e) {
         }
         return;
     }
-    if (!isPitch() || !cur() || tool != Tool::Select) return;
+    if (param != Param::Pitch || !cur() || tool != Tool::Select) return;
     const int note = noteAt(e.position);
     if (note < 0) return;
     const auto boxes = noteBoxes();   // 노트를 두 번 누르면 그 노트만 음정 맞추기
@@ -1549,6 +1732,19 @@ bool PitchEditor::keyPressed(const juce::KeyPress& k) {
         nudgeSelection(code == juce::KeyPress::upKey ? 1 : -1, mods.isAltDown());
         return true;
     }
+    if (code == juce::KeyPress::escapeKey && drag == Drag::Time) {   // 원본: 끄는 중 Esc → 되돌림
+        if (auto* it = cur(); it && it->time.size() == timeBase.size()) {
+            const juce::ScopedLock sl(s.lock);
+            it->time = timeBase;
+            vslib::UpdateRhythmTimeCtrl(*it);
+        }
+        drag = Drag::None;
+        timeBase.clear();
+        s.refreshAhead();
+        repaint();
+        return true;
+    }
+    if (param == Param::Timing && (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey)) return false;   // 262 제어점 삭제
     if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) { resetSelection(); return true; }
     if (code == juce::KeyPress::escapeKey) { clearSelection(); return true; }
     if (mods.isCommandDown() && (code == 'A' || code == 'a') && cur()) {
@@ -1557,8 +1753,8 @@ bool PitchEditor::keyPressed(const juce::KeyPress& k) {
         repaint();
         return true;
     }
-    if (!mods.isCommandDown() && code >= '1' && code <= '9') {   // 1~9: 편집 대상
-        setParam((Param)(code - '1'));
+    if (!mods.isCommandDown() && code >= '0' && code <= '9') {   // 1~9: 편집 대상, 0: 타이밍
+        setParam(code == '0' ? Param::Timing : (Param)(code - '1'));
         if (onEdited) onEdited();
         return true;
     }

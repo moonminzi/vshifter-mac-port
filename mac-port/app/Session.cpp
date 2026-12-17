@@ -461,6 +461,30 @@ void Session::moveItems(const std::vector<int>& items, double delta, int deltaTr
     sendChangeMessage();
 }
 
+std::vector<int> Session::moveTracks(std::vector<int> tracks, int dir) {
+    refreshAhead();
+    std::sort(tracks.begin(), tracks.end());
+    const int nt = numTracks();
+    if (tracks.empty() || (dir < 0 && tracks.front() <= 0) || (dir > 0 && tracks.back() >= nt - 1)) return tracks;
+    {
+        const juce::ScopedLock sl(lock);
+        auto swapTracks = [&](int a, int b) {
+            std::swap(proj->tracks[(size_t)a], proj->tracks[(size_t)b]);
+            for (int i = 0; i < numItems(); ++i) {
+                auto& t = proj->prjItems[i].track;
+                if (t == a) t = b;
+                else if (t == b) t = a;
+            }
+        };
+        if (dir < 0) for (int t : tracks) swapTracks(t, t - 1);
+        else for (auto k = tracks.rbegin(); k != tracks.rend(); ++k) swapTracks(*k, *k + 1);
+        dirty = true;
+    }
+    for (int& t : tracks) t += dir < 0 ? -1 : 1;
+    sendChangeMessage();
+    return tracks;
+}
+
 void Session::placeItem(int i, int track, double offset) {
     refreshAhead();
     if (!item(i)) return;
@@ -1015,7 +1039,7 @@ bool Session::renderStep() {
         const juce::ScopedLock sl(lock);
         const int total = totalSamples();
         juce::int64 stop = total;
-        const juce::int64 la = loopA.load(), lb = loopB.load();
+        const juce::int64 la = loopA.load(), lb = repeat.load() ? loopB.load() : la;
         if (lb > la && pos < lb) stop = juce::jmin<juce::int64>(stop, lb);
         juce::int64 ia, ib;
         if (pos >= total) ended = true;

@@ -104,7 +104,7 @@ private:
     bool runShortcut(const juce::KeyPress& k);
     bool shortcutActive(int id);              // 원본처럼 주 창(타임라인)·편집 창·편집 대상에 따라 단축키를 가른다
     bool shortcutContextIsEditor();
-    void setDefaultShortcuts();               // 원본 f0028 기본 단축키
+    void setDefaultShortcuts(int fromVer = 0);               // 원본 f0028 기본 단축키
     void decorateShortcuts(juce::PopupMenu&); // 메뉴 옆에 지금 단축키 표시
     void addTimelineItems(juce::PopupMenu& m, int part);   // 0 트랙 1 아이템 2 보기 3 재생 4 편집 창 보기
     juce::Rectangle<int> contentArea() const;

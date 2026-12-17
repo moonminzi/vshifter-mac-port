@@ -51,6 +51,7 @@ public:
     void placeItem(int itemIndex, int track, double offsetSamples);
     void removeItems(std::vector<int> items);
     void removeTracks(std::vector<int> tracks);                            // 트랙과 그 위의 아이템
+    std::vector<int> moveTracks(std::vector<int> tracks, int dir);         // 원본 40/41: 위·아래로. 옮긴 뒤 번호
     void copyItems(const std::vector<int>& items);                         // 원본 99~101
     void copyTracks(const std::vector<int>& tracks);                       // 원본 86~88
     juce::String pasteItems(int track, double offsetSamples);              // 가장 앞 아이템이 offset 에 오도록
@@ -110,6 +111,7 @@ public:
     juce::int64 position() const { return playPos.load(); }
     // 원본 160 솔로 (편집 중인 아이템만 재생), 161 아이템 안에서만 재생
     std::atomic<bool> soloEdit{false}, limitToItem{false};
+    std::atomic<bool> repeat{true};   // 원본 58 리피트 재생: 끄면 반복 구간을 지나쳐 계속 재생
     double metronomeVolume = 0.3;
     int metronomeType = 0;   // 0 사인 1 톱니 2 임펄스 (원본 AddMetronome)
     size_t undoLimit = 100;

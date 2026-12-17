@@ -445,7 +445,7 @@ MainComponent::MainComponent(bool withAudio) {
 
     for (int k = 0; k < (int)PitchEditor::Param::Count; ++k)
         paramBox.addItem(juce::String(k + 1) + "  " + T(PitchEditor::info((PitchEditor::Param)k).name), k + 1);
-    paramBox.setTooltip(T("편집 대상 (숫자 1~9)"));
+    paramBox.setTooltip(T("편집 대상 (숫자 1~9, 0 = 타이밍)"));
     paramBox.onChange = [this] {
         const int id = paramBox.getSelectedId();
         if (id > 0) pitch.setParam((PitchEditor::Param)(id - 1));
@@ -953,6 +953,7 @@ editops::Context MainComponent::makeEditContext() {
     c.hasSel = pitch.hasSelection();
     c.playSample = (double)s.position();
     c.clearPit = clearPit;
+    pitch.clearPit = clearPit;
     if (s.item(s.selected)) {
         const auto& pi = s.project().prjItems[s.selected];
         c.key = juce::jlimit(0, 12, (int)pi.key);
@@ -970,6 +971,9 @@ editops::Context MainComponent::makeEditContext() {
     case P::Bright: c.mode = 8; break;
     case P::Clear: c.mode = 9; break;
     case P::Voicing: c.mode = 11; break;
+    case P::Timing: c.mode = 5; break;
+    case P::OrgPitch: c.mode = 6; break;
+    case P::Heq: c.mode = 10; break;
     default: c.mode = 0; break;
     }
     return c;

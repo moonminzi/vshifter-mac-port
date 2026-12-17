@@ -8,7 +8,8 @@ using namespace ui;
 namespace {
 constexpr int O = 10300;   // 원본 번호 → 이 앱 메뉴 번호
 enum : int {
-    kSwitchWnd = O + 37,
+    kSwitchWnd = O + 37, kTrackUp = O + 40, kTrackDown = O + 41, kRepeat = O + 58, kMasterTrack = O + 94,
+    kTrackMute = O + 97, kTrackSolo = O + 98, kItemHeq = O + 109, kItemProp = O + 110, kItemExportAs = O + 115,
     kSeekBack = O + 42, kStop = O + 43, kPlayStart = O + 44, kPlayPause = O + 45, kSeekFwd = O + 48,
     kPageUp = O + 53, kPageDown = O + 54, kScrollHome = O + 55, kScrollEnd = O + 56,
     kTlZoomIn = O + 49, kTlZoomOut = O + 50, kTlTrackIn = O + 51, kTlTrackOut = O + 52,
@@ -154,6 +155,12 @@ void MainComponent::addTimelineItems(juce::PopupMenu& m, int part) {
         m.addItem(mi(kTrackSelNone, T("트랙 선택 해제"), !timeline.selectedTracks.empty()));
         m.addSeparator();
         m.addItem(mi(kTrackAdd, T("트랙 추가"), s.numTracks() < 64));
+        m.addItem(mi(kTrackUp, T("선택한 트랙 위로"), idle && !timeline.trackSelection().empty()));
+        m.addItem(mi(kTrackDown, T("선택한 트랙 아래로"), idle && !timeline.trackSelection().empty()));
+        m.addItem(mi(kTrackMute, T("선택한 트랙 뮤트"), !timeline.trackSelection().empty()));
+        m.addItem(mi(kTrackSolo, T("선택한 트랙 솔로"), !timeline.trackSelection().empty()));
+        m.addSeparator();
+        m.addItem(mi(kMasterTrack, T("마스터 트랙 설정…"), idle));
         break;
     case 1:   // 아이템 (원본 99~106, 111)
         m.addItem(mi(kItemCut, T("아이템 잘라내기"), idle && selItems, false, T("Ctrl+X")));
@@ -169,6 +176,9 @@ void MainComponent::addTimelineItems(juce::PopupMenu& m, int part) {
         m.addItem(mi(kItemEdit, T("아이템 편집 (탭 열기)"), selItems, false, "Enter"));
         m.addItem(mi(kItemSettings, T("아이템 설정 (타임라인 선택)…"), idle && (selItems || s.item(s.selected))));
         m.addItem(mi(kItemEq, T("아이템 EQ (타임라인 선택)…"), idle && (selItems || s.item(s.selected))));
+        m.addItem(mi(kItemHeq, T("아이템 HEQ (타임라인 선택)…"), idle && (selItems || s.item(s.selected))));
+        m.addItem(mi(kItemProp, T("아이템 속성 (타임라인 선택)…"), selItems || s.item(s.selected)));
+        m.addItem(mi(kItemExportAs, T("아이템 내보내기 (타임라인 선택)…"), idle && (selItems || s.item(s.selected))));
         break;
     case 2: {   // 보기: 타임라인 (원본 49~52, 57, 61~85)
         m.addItem(mi(kShowTimeline, T("타임라인 보기"), true, showTimeline));
@@ -202,6 +212,7 @@ void MainComponent::addTimelineItems(juce::PopupMenu& m, int part) {
         m.addItem(mi(kStop, T("정지"), any));
         m.addItem(mi(kPlayStart, T("처음부터 재생"), any));
         m.addItem(mi(kPlayPause, T("재생 / 일시정지"), any));
+        m.addItem(mi(kRepeat, T("리피트 재생 (반복 구간)"), true, s.repeat.load()));
         m.addItem(mi(kSeekBack, T("뒤로 ") + juce::String(seekMs / 1000.0, 1) + T("초"), any, false, juce::String::fromUTF8("←")));
         m.addItem(mi(kSeekFwd, T("앞으로 ") + juce::String(seekMs / 1000.0, 1) + T("초"), any, false, juce::String::fromUTF8("→")));
         break;
@@ -269,13 +280,34 @@ void MainComponent::runTimelineCommand(int id) {
         if (timeline.hasKeyboardFocus(true) && pitch.isVisible()) pitch.grabKeyboardFocus();
         else if (timeline.isVisible()) timeline.grabKeyboardFocus();
         break;
-    case kItemSettings: case kItemEq: {
+    case kItemSettings: case kItemEq: case kItemHeq: case kItemProp: case kItemExportAs: {
         const int it = timeline.selectedItems.empty() ? s.selected : *timeline.selectedItems.begin();
         if (!s.item(it)) break;
         if (it != s.selected) openTab(it);
-        runEditCommand(id == kItemSettings ? 168 : 169);
+        runEditCommand(id == kItemSettings ? 168 : id == kItemEq ? 169 : id == kItemHeq ? 170 : id == kItemProp ? 171 : 184);
         break;
     }
+    case kTrackUp: case kTrackDown: {
+        const auto moved = s.moveTracks(timeline.trackSelection(), id == kTrackUp ? -1 : 1);
+        timeline.selectedTracks = std::set<int>(moved.begin(), moved.end());
+        refresh();
+        break;
+    }
+    case kTrackMute: case kTrackSolo: {
+        const auto tr = timeline.trackSelection();
+        if (tr.empty()) break;
+        auto& p = s.project();
+        const bool on = id == kTrackMute ? p.tracks[(size_t)tr[0]].mute == 0 : p.tracks[(size_t)tr[0]].solo == 0;
+        {
+            const juce::ScopedLock sl(s.lock);
+            for (int t : tr) (id == kTrackMute ? p.tracks[(size_t)t].mute : p.tracks[(size_t)t].solo) = on ? 1 : 0;
+        }
+        s.refreshAhead();
+        refresh();
+        break;
+    }
+    case kRepeat: s.repeat = !s.repeat.load(); s.refreshAhead(); saveSettings(); break;
+    case kMasterTrack: showProjectSettings(); break;
     case kSeekFwd: seekBy(seekMs / 1000.0); break;
     case kTlZoomIn: timeline.zoomBy(1.5); break;
     case kTlZoomOut: timeline.zoomBy(1.0 / 1.5); break;

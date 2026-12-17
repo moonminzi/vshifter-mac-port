@@ -1,5 +1,5 @@
 #pragma once
-// 편집 화면: 가로축은 원음 프레임(5 ms). 편집 대상(피치·유무성·포먼트·다이내믹스·볼륨·팬·숨소리·밝기·명료도)을
+// 편집 화면: 가로축은 편집 후 시각 (원본처럼 타이밍 편집을 반영). 데이터 위치는 원음 프레임(5 ms). 편집 대상(피치·유무성·포먼트·다이내믹스·볼륨·팬·숨소리·밝기·명료도)을
 // 골라 같은 도구(그리기·선택)로 고친다. 피치일 때는 피아노 롤(세로 = cent, 6900 = A4)과 노트를 보여 준다.
 #include <juce_gui_extra/juce_gui_extra.h>
 #include "Session.h"
@@ -50,7 +50,8 @@ public:
         static juce::Colour defaultColour(int i);
     };
     View view;
-    enum class Param { Pitch, Voicing, Formant, Dynamics, Volume, Pan, Breath, Bright, Clear, Count };
+    enum class Param { Pitch, Voicing, Formant, Dynamics, Volume, Pan, Breath, Bright, Clear, Timing, OrgPitch, Heq, Count };
+    bool clearPit = true;   // 원본 설정 clearPit: *PIT 를 고치면 편집 피치도 같이
 
     struct ParamInfo {
         const char* name;    // 화면 이름
@@ -111,7 +112,17 @@ public:
 private:
     void timerCallback() override;
     vslib::Item* cur() const { return s.item(item); }
-    bool isPitch() const { return param == Param::Pitch; }
+    bool isPitch() const { return param == Param::Pitch || param == Param::OrgPitch || param == Param::Timing; }   // 세로축이 cent
+    double o2e(double orgFrame) const;    // 원음 프레임 → 편집 후 프레임
+    double e2o(double editFrame) const;
+    double editFrames() const;            // 편집 후 길이 (프레임)
+    float xOfEditSample(double edt) const;
+    int timeCtrlAt(float x) const;        // 원본: 타이밍 제어점에서 5 px 안 (0번 제외)
+    void applyTimeDrag(float x, const juce::ModifierKeys& mods);
+    mutable int segO2E = 0, segE2O = 0;
+    std::vector<vslib::TimeCtrl> timeBase;
+    int timeFirst = -1, timeLast = -1, timeHot = -1;
+    int lastTimeDelta = 0;
     juce::Rectangle<float> plot() const;
     juce::Rectangle<float> lane() const;   // 피치가 아닌 값의 그래프 영역
     float xOf(double frame) const;
@@ -140,6 +151,7 @@ private:
     void paintWave(juce::Graphics&, juce::Rectangle<float>);
     void paintNotes(juce::Graphics&, juce::Rectangle<float>);
     void paintCurves(juce::Graphics&, juce::Rectangle<float>, float alpha);
+    void paintTiming(juce::Graphics&, juce::Rectangle<float>);
     void paintValueCurve(juce::Graphics&, juce::Rectangle<float>);
     void paintRuler(juce::Graphics&, juce::Rectangle<float>);
     void paintKeys(juce::Graphics&, juce::Rectangle<float>);
@@ -164,11 +176,11 @@ private:
     int item = -1;
     Tool tool = Tool::Draw;
     Param param = Param::Pitch;
-    double frameLeft = 0.0, pxPerFrame = 1.5;      // 가로
+    double frameLeft = 0.0, pxPerFrame = 1.5;      // 가로 (편집 후 프레임)
     double centTop = 8400.0, pxPerCent = 0.22;     // 세로 (피치)
     int selStart = 0, selEnd = 0;
 
-    enum class Drag { None, Draw, Select, Move, Pan, Seek, Line, Note } drag = Drag::None;
+    enum class Drag { None, Draw, Select, Move, Pan, Seek, Line, Note, Time } drag = Drag::None;
     std::vector<double> lineBase;    // 직선 도구: 누른 순간의 값 (아이템 전체)
     int lineA = 0, lineLo = 0, lineHi = 0;
     double lineV0 = 0.0;
